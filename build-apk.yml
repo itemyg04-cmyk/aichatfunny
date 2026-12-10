@@ -1,0 +1,110 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "ChatterUI tag/branch to build"
+        default: "v0.11.0-beta2"
+      app_name:
+        description: "App name on the home screen"
+        default: "AI Chat TH"
+      app_package:
+        description: "Android package id"
+        default: "com.localchat.th"
+
+permissions:
+  contents: write # needed to publish the APK as a GitHub Release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      APP_VARIANT: production
+      EXPO_PUBLIC_DISTRIBUTION: direct
+      CI: "1"
+      APP_NAME: ${{ inputs.app_name || 'AI Chat TH' }}
+      APP_PACKAGE: ${{ inputs.app_package || 'com.localchat.th' }}
+      UPSTREAM_REF: ${{ inputs.upstream_ref || 'v0.11.0-beta2' }}
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Checkout ChatterUI (open-source chat app with on-device llama.cpp)
+        uses: actions/checkout@v4
+        with:
+          repository: Vali-98/ChatterUI
+          ref: ${{ env.UPSTREAM_REF }}
+          path: upstream
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: upstream/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Try to pre-install Android 17 platform (API 37)
+        run: sdkmanager "platforms;android-37" || echo "API 37 package not pre-installed, Gradle will try to fetch it"
+
+      - name: Install JS dependencies
+        working-directory: upstream
+        run: npm ci
+
+      - name: Build APK (Android 17 / API 37, falls back to API 36 if it fails)
+        working-directory: upstream
+        run: |
+          set -uo pipefail
+          build() {
+            local sdk="$1"
+            echo "::group::Build with compile/target SDK $sdk"
+            git checkout -- app.config.js
+            COMPILE_SDK="$sdk" TARGET_SDK="$sdk" MIN_SDK=34 \
+              node ../scripts/customize.mjs app.config.js || return 1
+            npx expo prebuild --platform android --clean || return 1
+            # more heap for the native llama.cpp build
+            sed -i '/^org.gradle.jvmargs/d' android/gradle.properties
+            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" >> android/gradle.properties
+            (cd android && ./gradlew :app:assembleRelease \
+              -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace) || return 1
+            echo "::endgroup::"
+          }
+          if build 37; then
+            echo "BUILT_SDK=37" >> "$GITHUB_ENV"
+          else
+            echo "::warning::API 37 build failed, retrying with API 36"
+            if build 36; then
+              echo "BUILT_SDK=36" >> "$GITHUB_ENV"
+            else
+              exit 1
+            fi
+          fi
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          APK=$(find upstream/android/app/build/outputs/apk/release -name '*.apk' | head -n1)
+          test -n "$APK" || { echo "APK not found"; exit 1; }
+          cp "$APK" "out/AI-Chat-TH-${UPSTREAM_REF}-arm64-api${BUILT_SDK}.apk"
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: out/*.apk
+          retention-days: 30
+
+      - name: Publish as GitHub Release (easy download from the phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: "APK build ${{ github.run_number }} (ChatterUI ${{ env.UPSTREAM_REF }}, API ${{ env.BUILT_SDK }})"
+          files: out/*.apk
