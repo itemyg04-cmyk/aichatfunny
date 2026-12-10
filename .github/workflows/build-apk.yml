@@ -65,46 +65,45 @@ jobs:
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
 
-      - name: Try to pre-install Android 17 platform (API 37)
+      - name: Install Android 17 platform (API 37)
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$SDKM" "platforms;android-37" || echo "API 37 package not pre-installed, Gradle will try to fetch it"
+          "$SDKM" --list 2>/dev/null | grep -E "platforms;android-3[67]" || true
+          "$SDKM" "platforms;android-37.0" || "$SDKM" "platforms;android-37" || echo "sdkmanager could not install API 37, Gradle will try to fetch it"
+          ls "$ANDROID_HOME/platforms"
 
       - name: Install JS dependencies
         working-directory: upstream
         run: npm ci
 
-      - name: Build APK (Android 17 / API 37, falls back to API 36 if it fails)
+      - name: Build APK (Android 17 / API 37)
         working-directory: upstream
+        env:
+          COMPILE_SDK: "37"
+          TARGET_SDK: "37"
+          MIN_SDK: "34"
         run: |
-          set -uo pipefail
-          build() {
-            local sdk="$1"
-            echo "::group::Build with compile/target SDK $sdk"
-            git checkout -- app.config.js
-            COMPILE_SDK="$sdk" TARGET_SDK="$sdk" MIN_SDK=34 \
-              node ../scripts/customize.mjs app.config.js || return 1
-            npx expo prebuild --platform android --clean || return 1
-            # more heap for the native llama.cpp build
-            sed -i '/^org.gradle.jvmargs/d' android/gradle.properties
-            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" >> android/gradle.properties
-            # build only the phone architecture (S24 Ultra = arm64) to save disk and time
-            sed -i '/^reactNativeArchitectures/d' android/gradle.properties
-            echo "reactNativeArchitectures=arm64-v8a" >> android/gradle.properties
-            (cd android && ./gradlew :app:assembleRelease \
-              -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace) || return 1
-            echo "::endgroup::"
+          set -euo pipefail
+          node ../scripts/customize.mjs app.config.js
+          npx expo prebuild --platform android --clean
+          sed -i '/^org.gradle.jvmargs/d' android/gradle.properties
+          echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" >> android/gradle.properties
+          sed -i '/^reactNativeArchitectures/d' android/gradle.properties
+          echo "reactNativeArchitectures=arm64-v8a" >> android/gradle.properties
+          # Force every Android library module (expo-*, react-native-*) to compile against API 37
+          cat > "$HOME/force-sdk.gradle" <<'GRADLE'
+          allprojects {
+            afterEvaluate { p ->
+              def ext = p.extensions.findByName("android")
+              if (ext != null) { ext.compileSdkVersion(37) }
+            }
           }
-          if build 37; then
-            echo "BUILT_SDK=37" >> "$GITHUB_ENV"
-          else
-            echo "::warning::API 37 build failed, retrying with API 36"
-            if build 36; then
-              echo "BUILT_SDK=36" >> "$GITHUB_ENV"
-            else
-              exit 1
-            fi
-          fi
+          GRADLE
+          grep -n "compileSdk\|targetSdk" android/gradle.properties || true
+          (cd android && ./gradlew :app:assembleRelease -I "$HOME/force-sdk.gradle" \
+            -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace 2>&1 | tee ../gradle.log) \
+            || { echo "::error::Build failed - FIRST error lines:"; grep -n -m5 -B2 -A12 "What went wrong" gradle.log || true; exit 1; }
+          echo "BUILT_SDK=37" >> "$GITHUB_ENV"
 
       - name: Collect APK
         run: |
