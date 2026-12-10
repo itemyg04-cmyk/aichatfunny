@@ -49,11 +49,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses (SDK is preinstalled on the runner)
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
 
       - name: Try to pre-install Android 17 platform (API 37)
-        run: sdkmanager "platforms;android-37" || echo "API 37 package not pre-installed, Gradle will try to fetch it"
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKM" "platforms;android-37" || echo "API 37 package not pre-installed, Gradle will try to fetch it"
 
       - name: Install JS dependencies
         working-directory: upstream
