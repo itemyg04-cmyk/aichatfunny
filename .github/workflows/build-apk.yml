@@ -85,6 +85,22 @@ jobs:
           find . -maxdepth 4 -not -path '*/.*' -not -path './node_modules*' \
             | grep -iE "model|sampler|setting|device|hardware|ram|context|chat|character" || true
 
+      - name: Dump target files for Step 2 (Auto-Tune Model/Sampler)
+        working-directory: upstream
+        run: |
+          for f in \
+            screens/ModelManagerScreen/ModelSettings.tsx \
+            screens/SamplerManagerScreen/index.tsx \
+            lib/state/samplerStore.ts \
+            screens/AppSettingsScreen/DeviceSettings.tsx \
+            lib/engine/Local/Model.ts
+          do
+            if [ -f "$f" ]; then
+              echo "================ $f ================"
+              cat "$f"
+            fi
+          done
+
       - name: Build APK (Android 17 / API 37)
         working-directory: upstream
         env:
@@ -137,3 +153,6 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: "APK build ${{ github.run_number }} (ChatterUI ${{ env.UPSTREAM_REF }}, API ${{ env.BUILT_SDK }})"
           files: out/*.apk
+```[cite: 2]
+
+กดรัน workflow แล้วรอ step `Dump target files for Step 2 (Auto-Tune Model/Sampler)` ออกผลลัพธ์ แล้วก๊อปมาวางให้ดูได้เลยครับ
