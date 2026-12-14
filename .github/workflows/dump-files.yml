@@ -1,0 +1,48 @@
+name: Dump ChatterUI files
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "ChatterUI tag/branch to read"
+        default: "v0.11.0-beta2"
+      paths:
+        description: "Space-separated file paths inside ChatterUI"
+        default: "lib/utils/Startup.ts lib/utils/Screen.ts lib/downloads/models.ts lib/engine/Local/Model.ts lib/engine/Local/LlamaLocal.ts lib/engine/Local/payload.ts lib/engine/Local/GGML.ts lib/constants/SamplerData.ts lib/state/samplerStore.ts lib/hooks/ContextLimit.tsx lib/onboarding/store.ts lib/onboarding/connection.ts app/models.tsx"
+
+permissions:
+  contents: write # needed to publish the dump as a GitHub Release
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout ChatterUI
+        uses: actions/checkout@v4
+        with:
+          repository: Vali-98/ChatterUI
+          ref: ${{ inputs.upstream_ref || 'v0.11.0-beta2' }}
+          path: upstream
+
+      - name: Build dump-files.txt
+        working-directory: upstream
+        env:
+          PATHS: ${{ inputs.paths }}
+        run: |
+          : > ../dump-files.txt
+          for f in $PATHS; do
+            {
+              echo
+              echo "################ FILE: $f ################"
+              if [ -f "$f" ]; then cat "$f"; else echo "(not found)"; fi
+            } >> ../dump-files.txt
+          done
+          wc -c ../dump-files.txt
+
+      - name: Publish as GitHub Release (download from the phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: files-${{ github.run_number }}
+          name: "File dump ${{ github.run_number }}"
+          files: dump-files.txt
