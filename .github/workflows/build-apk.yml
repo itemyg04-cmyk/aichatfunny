@@ -8,13 +8,13 @@ on:
         default: "v0.11.0-beta2"
       app_name:
         description: "App name on the home screen"
-        default: "AI Chat TH"
+        default: "Whif Offline TH"
       app_package:
         description: "Android package id"
-        default: "com.localchat.th"
+        default: "com.whifoffline.th"
 
 permissions:
-  contents: write # needed to publish the APK as a GitHub Release
+  contents: write
 
 jobs:
   build:
@@ -24,11 +24,11 @@ jobs:
       APP_VARIANT: production
       EXPO_PUBLIC_DISTRIBUTION: direct
       CI: "1"
-      APP_NAME: ${{ inputs.app_name || 'AI Chat TH' }}
-      APP_PACKAGE: ${{ inputs.app_package || 'com.localchat.th' }}
+      APP_NAME: ${{ inputs.app_name || 'Whif Offline TH' }}
+      APP_PACKAGE: ${{ inputs.app_package || 'com.whifoffline.th' }}
       UPSTREAM_REF: ${{ inputs.upstream_ref || 'v0.11.0-beta2' }}
     steps:
-      - name: Free up disk space (the native build fills the default runner disk)
+      - name: Free up disk space
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/share/boost /usr/share/swift \
@@ -42,7 +42,7 @@ jobs:
       - name: Checkout this repo
         uses: actions/checkout@v4
 
-      - name: Checkout ChatterUI (open-source chat app with on-device llama.cpp)
+      - name: Checkout ChatterUI
         uses: actions/checkout@v4
         with:
           repository: Vali-98/ChatterUI
@@ -60,7 +60,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Accept Android SDK licenses (SDK is preinstalled on the runner)
+      - name: Accept Android SDK licenses
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
@@ -76,11 +76,11 @@ jobs:
         working-directory: upstream
         run: npm ci
 
-      - name: Apply customizations & all feature patches
+      - name: Apply customizations & Whif Offline + Multi-Cast mode
         run: |
           set -euo pipefail
           node scripts/customize.mjs upstream/app.config.js
-          node scripts/apply-all-features.mjs upstream
+          node scripts/apply-whif-mode.mjs upstream
 
       - name: Build APK (Android 17 / API 37)
         working-directory: upstream
@@ -91,13 +91,10 @@ jobs:
         run: |
           set -euo pipefail
           npx expo prebuild --platform android --clean
-          # Gradle 9 defaults to a 512 MiB daemon heap -> OutOfMemoryError. Set it in 3 places.
           sed -i '/^org.gradle.jvmargs/d;/^reactNativeArchitectures/d' android/gradle.properties
           printf '\norg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g\nreactNativeArchitectures=arm64-v8a\n' >> android/gradle.properties
           mkdir -p "$HOME/.gradle"
           printf 'org.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g\norg.gradle.daemon=false\n' >> "$HOME/.gradle/gradle.properties"
-          echo "--- android/gradle.properties ---"; cat android/gradle.properties
-          # Force every Android library module (expo-*, react-native-*) to compile against API 37
           cat > "$HOME/force-sdk.gradle" <<'GRADLE'
           allprojects {
             afterEvaluate { p ->
@@ -106,10 +103,9 @@ jobs:
             }
           }
           GRADLE
-          grep -n "compileSdk\|targetSdk" android/gradle.properties || true
           (cd android && ./gradlew :app:assembleRelease "-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g" -I "$HOME/force-sdk.gradle" \
             -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace 2>&1 | tee ../gradle.log) \
-            || { echo "::error::Build failed - FIRST error lines:"; grep -n -m5 -B2 -A12 "What went wrong" gradle.log || true; exit 1; }
+            || { echo "::error::Build failed:"; grep -n -m15 -C3 -iE "error:|unable to resolve|cannot find|failure:" gradle.log || true; exit 1; }
           echo "BUILT_SDK=37" >> "$GITHUB_ENV"
 
       - name: Collect APK
@@ -118,7 +114,7 @@ jobs:
           mkdir -p out
           APK=$(find upstream/android/app/build/outputs/apk/release -name '*.apk' | head -n1)
           test -n "$APK" || { echo "APK not found"; exit 1; }
-          cp "$APK" "out/AI-Chat-TH-${UPSTREAM_REF}-arm64-api${BUILT_SDK}.apk"
+          cp "$APK" "out/Whif-Offline-TH-${UPSTREAM_REF}-arm64-api${BUILT_SDK}.apk"
           ls -lh out
 
       - uses: actions/upload-artifact@v4
@@ -127,9 +123,9 @@ jobs:
           path: out/*.apk
           retention-days: 30
 
-      - name: Publish as GitHub Release (easy download from the phone)
+      - name: Publish as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: "APK build ${{ github.run_number }} (ChatterUI ${{ env.UPSTREAM_REF }}, API ${{ env.BUILT_SDK }})"
+          name: "Whif Offline APK build ${{ github.run_number }} (${{ env.UPSTREAM_REF }}, API ${{ env.BUILT_SDK }})"
           files: out/*.apk
