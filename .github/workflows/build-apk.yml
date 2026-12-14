@@ -76,30 +76,11 @@ jobs:
         working-directory: upstream
         run: npm ci
 
-      - name: Inspect upstream files (model/sampler/device/settings)
-        working-directory: upstream
+      - name: Apply customizations & all feature patches
         run: |
-          echo "=== Top-level folders ==="
-          ls -la
-          echo "=== Matching files ==="
-          find . -maxdepth 4 -not -path '*/.*' -not -path './node_modules*' \
-            | grep -iE "model|sampler|setting|device|hardware|ram|context|chat|character" || true
-
-      - name: Dump target files for Step 2 (Auto-Tune Model/Sampler)
-        working-directory: upstream
-        run: |
-          for f in \
-            screens/ModelManagerScreen/ModelSettings.tsx \
-            screens/SamplerManagerScreen/index.tsx \
-            lib/state/samplerStore.ts \
-            screens/AppSettingsScreen/DeviceSettings.tsx \
-            lib/engine/Local/Model.ts
-          do
-            if [ -f "$f" ]; then
-              echo "================ $f ================"
-              cat "$f"
-            fi
-          done
+          set -euo pipefail
+          node scripts/customize.mjs upstream/app.config.js
+          node scripts/apply-all-features.mjs upstream
 
       - name: Build APK (Android 17 / API 37)
         working-directory: upstream
@@ -109,7 +90,6 @@ jobs:
           MIN_SDK: "34"
         run: |
           set -euo pipefail
-          node ../scripts/customize.mjs app.config.js
           npx expo prebuild --platform android --clean
           # Gradle 9 defaults to a 512 MiB daemon heap -> OutOfMemoryError. Set it in 3 places.
           sed -i '/^org.gradle.jvmargs/d;/^reactNativeArchitectures/d' android/gradle.properties
