@@ -54,7 +54,6 @@ export function computeCastContext(params: {
     const maxAllowed = Math.min(safeCapByRam, modelCap)
 
     const baseCtx = params.currentContext && params.currentContext > 0 ? params.currentContext : 2048
-    // เพิ่มพื้นที่บริบทต่อตัวละครเสริมที่ดึงเข้ามา (เช่น +1024 ต่อตัวเสริม 1 ตัว)
     const scaled = baseCtx + guestCount * 1024
     const recommendedContext = Math.max(1024, Math.min(maxAllowed, scaled))
 
@@ -118,7 +117,6 @@ export const WHIF_TRAIT_POOL: { label: string; nsfw?: boolean; bias: Partial<Whi
 export type CharacterPersonaCard = {
     id: string
     name: string
-    age: number
     traits: string[]
     canRefuse: boolean
     baseValues: WhifStatusMap
@@ -179,7 +177,6 @@ export const useWhifCastStore = create<WhifCastStore>()(
                 const count = Math.random() < 0.5 ? 1 : 2
                 const picked = [...pool].sort(() => Math.random() - 0.5).slice(0, count)
                 const traits = picked.map((p) => p.label)
-                const age = 18 + Math.floor(Math.random() * 18)
 
                 const baseValues: WhifStatusMap = {
                     affection: 0,
@@ -203,7 +200,6 @@ export const useWhifCastStore = create<WhifCastStore>()(
                 const card: CharacterPersonaCard = {
                     id,
                     name: name || existing?.name || 'ตัวละคร',
-                    age,
                     traits,
                     canRefuse: true,
                     baseValues,
@@ -354,14 +350,14 @@ export const useWhifCastStore = create<WhifCastStore>()(
                 ).join(' | ')
 
                 const mainTraits = room.persona?.traits?.length
-                    ? \`นิสัย \${room.persona.traits.join(', ')} (อายุ \${room.persona.age ?? 18}+, ปฏิเสธได้)\`
-                    : 'อายุ 18+, ปฏิเสธได้'
+                    ? \`นิสัย \${room.persona.traits.join(', ')} (ปฏิเสธได้)\`
+                    : 'ปฏิเสธได้'
 
                 const guests = room.guestCharacterIds
                     .map((gid) => {
                         const gp = get().personas[gid]
                         if (!gp) return gid
-                        return \`\${gp.name} [นิสัย: \${gp.traits.join(', ') || 'ทั่วไป'}, อายุ \${gp.age}+]\`
+                        return \`\${gp.name} [นิสัย: \${gp.traits.join(', ') || 'ทั่วไป'}]\`
                     })
 
                 const castLine =
