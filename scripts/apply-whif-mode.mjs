@@ -230,7 +230,7 @@ writeUpstreamFile(
         '        (set, get) => ({',
         '            personas: {},',
         '            rooms: {},',
-        '            lastAutoTuneSummary: "ยังไม่ได้กด Auto-tune"',
+        '            lastAutoTuneSummary: "ยังไม่ได้กด Auto-tune",',
         '',
         '            setAutoTuneSummary: (summary: string) => {',
         '                set({ lastAutoTuneSummary: String(summary || "") })',
@@ -731,22 +731,24 @@ for (const modelScreen of [
     ])
 }
 
-// 8) แสดง <WhifCastBar /> ด้านบนของหน้าแชท (ไม่ทับช่องพิมพ์ด้านล่าง) และเรียก processModelReplyWithWhif เมื่อรับคำตอบ
+// 8) แสดง <WhifCastBar /> ด้านบนของหน้าแชท (แทรกข้างใน container อย่างปลอดภัย ไม่ทับช่องพิมพ์)
 for (const file of ['screens/ChatScreen/index.tsx', 'screens/ChatScreen/ChatWindow/index.tsx']) {
     safePatch(file, [
         (src) => {
             let next = src
             if (!next.includes('WhifCastBar')) {
-                const targetTag = next.includes('<ChatHeader')
-                    ? '<ChatHeader'
-                    : next.includes('<SafeAreaView')
-                    ? '<SafeAreaView'
-                    : next.includes('<View')
-                    ? '<View'
-                    : null
-                if (targetTag) {
+                if (next.includes('<ChatHeader')) {
                     next = 'import WhifCastBar from "@components/views/WhifCastBar"\n' + next
-                    next = next.replace(targetTag, '<WhifCastBar chatId="active" />\n            ' + targetTag)
+                    next = next.replace('<ChatHeader', '<WhifCastBar chatId="active" />\n            <ChatHeader')
+                } else {
+                    const openContainerMatch = next.match(/<(SafeAreaView|View|KeyboardAvoidingView)(\s[^>]*)?>/)
+                    if (openContainerMatch) {
+                        next = 'import WhifCastBar from "@components/views/WhifCastBar"\n' + next
+                        next = next.replace(
+                            openContainerMatch[0],
+                            openContainerMatch[0] + '\n            <WhifCastBar chatId="active" />'
+                        )
+                    }
                 }
             }
             if (!next.includes('processModelReplyWithWhif')) {
