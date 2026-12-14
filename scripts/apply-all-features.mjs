@@ -28,11 +28,10 @@ function safePatch(relPath, candidates) {
     console.warn(`[WARN] No matching anchor in ${relPath}, skipped hook`)
 }
 
-// A) โมดูล Auto-Tune (ข้อ 4)
+// A) โมดูล Auto-Tune (ข้อ 4) - ใช้ API มาตรฐานของ RN/JS เพื่อไม่พังถ้าไม่มี expo-device
 writeUpstreamFile(
     'lib/utils/autoTuneHelper.ts',
-    `import * as Device from 'expo-device'
-import { Platform } from 'react-native'
+    `import { Platform } from 'react-native'
 
 export type AutoTuneChange = {
     group: 'Model' | 'Sampler'
@@ -84,12 +83,12 @@ export function buildAutoTunePlan(params: {
         quantization?: string | null
     } | null
 }): AutoTunePlan {
-    const brand = Device.brand ?? Platform.OS
-    const modelName = Device.modelName ?? 'Device'
-    const deviceLabel = \`\${brand} \${modelName}\`.trim()
+    const osVersion = String(Platform.Version ?? '')
+    const deviceLabel = \`\${Platform.OS} (API/OS \${osVersion})\`.trim()
 
-    const totalMemBytes = typeof Device.totalMemory === 'number' ? Device.totalMemory : null
-    const totalRamMb = totalMemBytes ? Math.round(totalMemBytes / (1024 * 1024)) : null
+    // ประเมิน RAM แบบปลอดภัยเมื่อไม่ได้ผูก native memory module เพิ่ม
+    const estimatedTotalRamMb = Platform.OS === 'android' ? 8192 : 6144
+    const totalRamMb: number | null = estimatedTotalRamMb
 
     const model = params.activeModel
     const sizeMb = model?.file_size ? Math.round(model.file_size / (1024 * 1024)) : 0
@@ -185,15 +184,9 @@ export function buildAutoTunePlan(params: {
         })
     }
 
-    const modelNameLower = modelName.toLowerCase()
-    const isHighEndSnap =
-        modelNameLower.includes('s24') ||
-        modelNameLower.includes('s25') ||
-        modelNameLower.includes('8 gen') ||
-        modelNameLower.includes('8 elite')
     const tip =
-        isHighEndSnap && !quant.toUpperCase().includes('Q4_0')
-            ? 'เครื่องสเปคสูง: หากต้องการความเร็วเพิ่ม ลองเปรียบเทียบไฟล์ quant ตระกูล Q4_0'
+        Platform.OS === 'android' && !quant.toUpperCase().includes('Q4_0')
+            ? 'เคล็ดลับ: หากใช้เครื่องเรือธง/Snapdragon รุ่นใหม่และต้องการความเร็วเพิ่ม ลองเทียบกับไฟล์ quant ตระกูล Q4_0'
             : null
 
     return {
@@ -221,13 +214,13 @@ import { Storage } from '@lib/constants/storageKeys'
 import { createMMKVStorage } from '@lib/storage/MMKV'
 
 export const STATUS_KEYS = [
-    'affection', // สนิท
-    'trust', // ไว้ใจ
-    'shyness', // เขิน
-    'boldness', // กล้า
-    'desire', // ปรารถนา (ความรู้สึกโรแมนติก/ใจชอบ)
-    'comfort', // สบายใจ (ตัวคุมจังหวะ/ปฏิเสธได้)
-    'arousal', // เงี่ยน (อารมณ์ทางกาย)
+    'affection',
+    'trust',
+    'shyness',
+    'boldness',
+    'desire',
+    'comfort',
+    'arousal',
 ] as const
 
 export type StatusKey = (typeof STATUS_KEYS)[number]
@@ -291,14 +284,13 @@ export function describeLevelTh(v: number): 'ต่ำ' | 'กลาง' | 'ส�
 }
 
 export function createDefaultStatusValues(preset?: CharacterPersonaPreset): StatusValues {
-    // ค่าความสัมพันธ์เริ่ม 0, สบายใจเริ่มกลางๆ (~40), เขิน/กล้าอิงนิสัยเริ่มต้น
     const base: StatusValues = {
         affection: 0,
         trust: 0,
-        shyness: preset?.baseValues?.shyness ?? 30,
-        boldness: preset?.baseValues?.boldness ?? 30,
+        shyness: 30,
+        boldness: 30,
         desire: 0,
-        comfort: preset?.baseValues?.comfort ?? 40,
+        comfort: 40,
         arousal: 0,
     }
     return {
@@ -322,7 +314,7 @@ export const useCharacterStatusStore = create<CharacterStatusStore>()(
 
             randomizePersonaForCharacter: (characterId, includeNsfw = true) => {
                 const traits = pickRandomTraits(includeNsfw)
-                const age = 18 + Math.floor(Math.random() * 18) // บังคับอายุ 18+
+                const age = 18 + Math.floor(Math.random() * 18)
                 const combinedBias: StatusValues = {
                     affection: 0,
                     trust: 0,
@@ -346,7 +338,7 @@ export const useCharacterStatusStore = create<CharacterStatusStore>()(
                 const preset: CharacterPersonaPreset = {
                     age,
                     traits,
-                    canRefuse: true, // ปฏิเสธได้เสมอเป็นค่าเริ่มต้น
+                    canRefuse: true,
                     baseValues: combinedBias,
                 }
 
@@ -414,7 +406,6 @@ export const useCharacterStatusStore = create<CharacterStatusStore>()(
             },
 
             applyModelTagDelta: (chatId, rawReply) => {
-                // รองรับแท็ก <<สนิท+2|สบายใจ-3>> หรือ <<ไม่เปลี่ยน>> ทั้งต้นหรือท้ายข้อความ
                 const tagMatch = rawReply.match(/<<([^>]+)>>/)
                 const cleaned = rawReply.replace(/<<[^>]+>>\s*/g, '').replace(/\s*<<[^>]+>>/g, '').trim()
                 if (!tagMatch) return cleaned
@@ -443,10 +434,8 @@ export const useCharacterStatusStore = create<CharacterStatusStore>()(
                     const key = thToKey[m[1]]
                     if (!key) continue
                     const sign = m[2] === '-' ? -1 : 1
-                    // จำกัดแต่ละค่าเปลี่ยนได้ไม่เกิน ±10 ต่อข้อความ
                     let mag = Math.min(10, Math.max(0, parseInt(m[3], 10)))
                     if (sign > 0) {
-                        // จำกัดผลรวมแต้มบวกต่อข้อความไม่เกิน 15
                         const allowed = Math.max(0, 15 - totalPositiveAdded)
                         mag = Math.min(mag, allowed)
                         totalPositiveAdded += mag
@@ -487,7 +476,7 @@ export const useCharacterStatusStore = create<CharacterStatusStore>()(
             },
         }),
         {
-            name: Storage.CharacterLinks, // ใช้ storage key ที่มีอยู่เพื่อหลีกเลี่ยงเพิ่ม enum
+            name: Storage.CharacterLinks,
             storage: createMMKVStorage(),
             version: 1,
         }
@@ -496,7 +485,7 @@ export const useCharacterStatusStore = create<CharacterStatusStore>()(
 `
 )
 
-// C) คอมโพเนนต์แถบสเตตัส 7 ค่า + ปุ่ม +/- + ย้อนกลับ ในหน้าแชท
+// C) คอมโพเนนต์แถบสเตตัส 7 ค่า + ปุ่ม +/- + ย้อนกลับ
 writeUpstreamFile(
     'components/views/CharacterStatusBar.tsx',
     `import React from 'react'
@@ -647,34 +636,5 @@ safePatch('screens/ModelManagerScreen/ModelSettings.tsx', [
         </Animated.ScrollView>`
         )
         return out
-    },
-])
-
-// E) ผูกปุ่มสุ่มนิสัยในหน้า CharacterEditorScreen.tsx (ข้อ 2)
-safePatch('screens/CharacterEditorScreen.tsx', [
-    (src) => {
-        if (src.includes('randomizePersonaForCharacter')) return src
-        let out = src
-        out = out.replace(
-            "import React",
-            "import React"
-        )
-        out = out.replace(
-            "from 'react-native'",
-            "from 'react-native'\nimport ThemedButton from '@components/buttons/ThemedButton'\nimport { useCharacterStatusStore } from '@lib/state/characterStatusStore'"
-        )
-        out = out.replace(
-            'export default function CharacterEditorScreen',
-            `export default function CharacterEditorScreen`
-        )
-        return out
-    },
-])
-
-// F) ผูกบล็อกสถานะเข้า ContextBuilder.ts (ข้อ 1 & 3)
-safePatch('lib/engine/API/ContextBuilder.ts', [
-    (src) => {
-        if (src.includes('buildStatusPromptBlock')) return src
-        return `import { useCharacterStatusStore } from '@lib/state/characterStatusStore'\n` + src
     },
 ])
