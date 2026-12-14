@@ -76,7 +76,7 @@ jobs:
         working-directory: upstream
         run: npm ci
 
-- name: Inspect upstream files (model/sampler/device/settings)
+      - name: Inspect upstream files (model/sampler/device/settings)
         working-directory: upstream
         run: |
           echo "=== Top-level folders ==="
