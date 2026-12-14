@@ -382,7 +382,59 @@ export const useWhifCastStore = create<WhifCastStore>()(
 `
 )
 
-// 3) คอมโพเนนต์แถบสถานะ + ปุ่มดึงตัวละครเข้าฉาก
+// 3) คอมโพเนนต์แถบสุ่มนิสัยสำหรับหน้าสร้างตัวละคร
+writeUpstreamFile(
+    'components/views/WhifTraitRandomizer.tsx',
+    `import React, { useState } from 'react'
+import { Text, TouchableOpacity, View } from 'react-native'
+
+import { useWhifCastStore } from '@lib/state/whifCastStore'
+
+type Props = {
+    characterId?: string
+    characterName?: string
+}
+
+export default function WhifTraitRandomizer({ characterId = 'draft-character', characterName }: Props) {
+    const [includeNsfw, setIncludeNsfw] = useState(true)
+    const persona = useWhifCastStore((s) => s.personas[characterId])
+    const randomize = useWhifCastStore((s) => s.registerOrRandomizePersona)
+
+    const handleRandomize = () => {
+        randomize(characterId, characterName || 'ตัวละครใหม่', includeNsfw)
+    }
+
+    return (
+        <View style={{ marginHorizontal: 16, marginVertical: 8, padding: 12, borderRadius: 10, backgroundColor: '#1b1c26', gap: 8 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ color: '#f9fafb', fontSize: 13, fontWeight: '700' }}>สุ่มนิสัยเริ่มต้น (Whif Mode)</Text>
+                <TouchableOpacity
+                    onPress={() => setIncludeNsfw((v) => !v)}
+                    style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: includeNsfw ? '#7c2d12' : '#334155' }}>
+                    <Text style={{ color: '#fff', fontSize: 11 }}>
+                        {includeNsfw ? 'รวม NSFW: เปิด' : 'รวม NSFW: ปิด'}
+                    </Text>
+                </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+                onPress={handleRandomize}
+                style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#4f46e5', alignItems: 'center' }}>
+                <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>สุ่มนิสัย</Text>
+            </TouchableOpacity>
+
+            <Text style={{ color: '#cbd5e1', fontSize: 12 }}>
+                {persona?.traits?.length
+                    ? \`นิสัยที่สุ่มได้: \${persona.traits.join(', ')} (ปฏิเสธได้)\`
+                    : 'ยังไม่ได้สุ่มนิสัย — แตะปุ่ม "สุ่มนิสัย" เพื่อสุ่มค่าเริ่มต้น'}
+            </Text>
+        </View>
+    )
+}
+`
+)
+
+// 4) คอมโพเนนต์แถบสถานะ 7 ค่า + ปุ่มดึงตัวละครเข้าฉาก ในหน้าแชท
 writeUpstreamFile(
     'components/views/WhifCastBar.tsx',
     `import React, { useEffect, useState } from 'react'
@@ -536,7 +588,25 @@ export default function WhifCastBar({ chatId }: Props) {
 `
 )
 
-// 4) แสดง <WhifCastBar /> ในหน้าแชทแบบไม่ทำให้พังถ้าไม่เจอจุดแทรก
+// 5) แทรก <WhifTraitRandomizer /> ในหน้าสร้างตัวละคร
+safePatch('screens/CharacterEditorScreen.tsx', [
+    (src) => {
+        if (src.includes('WhifTraitRandomizer')) return src
+        let out = "import WhifTraitRandomizer from '@components/views/WhifTraitRandomizer'\n" + src
+        if (out.includes('</SafeAreaView>')) {
+            return out.replace('</SafeAreaView>', '<WhifTraitRandomizer />\n        </SafeAreaView>')
+        }
+        if (out.includes('</ScrollView>')) {
+            return out.replace('</ScrollView>', '<WhifTraitRandomizer />\n            </ScrollView>')
+        }
+        if (out.includes('</KeyboardAwareScrollView>')) {
+            return out.replace('</KeyboardAwareScrollView>', '<WhifTraitRandomizer />\n            </KeyboardAwareScrollView>')
+        }
+        return out
+    },
+])
+
+// 6) แสดง <WhifCastBar /> ในหน้าแชท
 for (const file of ['screens/ChatScreen/index.tsx', 'screens/ChatScreen/ChatWindow/index.tsx']) {
     safePatch(file, [
         (src) => {
