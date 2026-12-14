@@ -1,0 +1,62 @@
+name: Dump ChatterUI source map
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "ChatterUI tag/branch to inspect"
+        default: "v0.11.0-beta2"
+
+permissions:
+  contents: write # needed to publish dump.txt as a GitHub Release
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Checkout ChatterUI
+        uses: actions/checkout@v4
+        with:
+          repository: Vali-98/ChatterUI
+          ref: ${{ inputs.upstream_ref || 'v0.11.0-beta2' }}
+          path: upstream
+
+      - name: Build dump.txt
+        working-directory: upstream
+        run: |
+          {
+            echo "##### UPSTREAM REF: ${{ inputs.upstream_ref || 'v0.11.0-beta2' }}"
+            echo
+            echo "##### FILE TREE (app, db, lib)"
+            git ls-files app db lib | grep -vE '\.(png|jpg|jpeg|webp|ttf|otf|svg|json)$' || true
+            echo
+            echo "##### FILES MENTIONING PROMPT BUILDING"
+            grep -rlE "buildPrompt|PromptBuilder|authorNote|author_note|post_history|system_prompt" app db lib || true
+            echo
+            echo "##### FILES MENTIONING DEVICE / RAM INFO"
+            grep -rlE "expo-device|getTotalMemory|totalMemory|Device\.(modelName|brand|totalMemory)|deviceYearClass|supportedCpuArchitectures" app db lib || true
+            echo
+            echo "##### FILES MENTIONING LOCAL MODEL SETTINGS (threads, ctx, batch, gpu layers)"
+            grep -rlE "n_threads|n_ctx|n_batch|n_gpu_layers|context_length" app db lib || true
+            echo
+            echo "##### FILES MENTIONING CHARACTER EDITOR / CHAT DB TABLES"
+            grep -rlE "sqliteTable" db || true
+            echo
+            echo "##### DEPENDENCIES (package.json)"
+            node -e "const p=require('./package.json');console.log(JSON.stringify({version:p.version,dependencies:p.dependencies},null,1))"
+            echo
+            echo "##### MIGRATIONS"
+            ls db 2>/dev/null || true
+          } > ../dump.txt
+          wc -c ../dump.txt
+
+      - name: Publish dump.txt as a GitHub Release (download from the phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dump-${{ github.run_number }}
+          name: "Source map dump ${{ github.run_number }}"
+          files: dump.txt
