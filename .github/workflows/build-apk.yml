@@ -153,6 +153,3 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: "APK build ${{ github.run_number }} (ChatterUI ${{ env.UPSTREAM_REF }}, API ${{ env.BUILT_SDK }})"
           files: out/*.apk
-```[cite: 2]
-
-กดรัน workflow แล้วรอ step `Dump target files for Step 2 (Auto-Tune Model/Sampler)` ออกผลลัพธ์ แล้วก๊อปมาวางให้ดูได้เลยครับ
