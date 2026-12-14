@@ -7,34 +7,37 @@ function writeUpstreamFile(relPath, content) {
     const fullPath = path.join(upstreamRoot, relPath)
     fs.mkdirSync(path.dirname(fullPath), { recursive: true })
     fs.writeFileSync(fullPath, content, 'utf8')
-    console.log(`[OK] Wrote ${relPath}`)
+    console.log('[OK] Wrote ' + relPath)
 }
 
 function safePatch(relPath, candidates) {
     const fullPath = path.join(upstreamRoot, relPath)
     if (!fs.existsSync(fullPath)) {
-        console.warn(`[WARN] File not found, skipped: ${relPath}`)
-        return
+        console.warn('[WARN] File not found, skipped: ' + relPath)
+        return false
     }
     const original = fs.readFileSync(fullPath, 'utf8')
     for (const fn of candidates) {
         const next = fn(original)
         if (next && next !== original) {
             fs.writeFileSync(fullPath, next, 'utf8')
-            console.log(`[OK] Patched ${relPath}`)
-            return
+            console.log('[OK] Patched ' + relPath)
+            return true
         }
     }
-    console.warn(`[WARN] No matching anchor in ${relPath}, skipped hook`)
+    console.warn('[WARN] No matching anchor in ' + relPath + ', skipped hook')
+    return false
 }
 
-// 1) ตัวคำนวณ Context อัตโนมัติตามจำนวนตัวละครในฉาก
+// 1) ตัวคำนวณ Context และ Auto-Tune ตามจำนวนตัวละครในฉาก
 writeUpstreamFile(
     'lib/utils/castContextScaler.ts',
     [
         'export type CastContextResult = {',
         '    totalCharacters: number',
         '    recommendedContext: number',
+        '    recommendedTemp: number',
+        '    recommendedRepeatPenalty: number',
         '    note: string',
         '}',
         '',
@@ -46,74 +49,81 @@ writeUpstreamFile(
         '}): CastContextResult {',
         '    const guestCount = Math.max(0, Math.floor(params.guestCount || 0))',
         '    const totalCharacters = 1 + guestCount',
-        '    const ramMb = params.ramMb ?? 8192',
+        '    const ramMb = typeof params.ramMb === "number" && params.ramMb > 0 ? params.ramMb : 8192',
         '    const safeCapByRam = ramMb >= 10000 ? 8192 : ramMb >= 7000 ? 4096 : 2048',
         '    const modelCap =',
-        '        params.modelMaxContext && params.modelMaxContext > 0',
+        '        typeof params.modelMaxContext === "number" && params.modelMaxContext > 0',
         '            ? params.modelMaxContext',
         '            : safeCapByRam',
         '    const maxAllowed = Math.min(safeCapByRam, modelCap)',
         '',
-        '    const baseCtx = params.currentContext && params.currentContext > 0 ? params.currentContext : 2048',
+        '    const baseCtx =',
+        '        typeof params.currentContext === "number" && params.currentContext > 0',
+        '            ? params.currentContext',
+        '            : 2048',
         '    const scaled = baseCtx + guestCount * 1024',
         '    const recommendedContext = Math.max(1024, Math.min(maxAllowed, scaled))',
+        '    const recommendedTemp = Number(Math.min(1.15, 0.75 + guestCount * 0.08).toFixed(2))',
+        '    const recommendedRepeatPenalty = Number(Math.min(1.22, 1.06 + guestCount * 0.03).toFixed(2))',
         '',
         '    return {',
         '        totalCharacters,',
         '        recommendedContext,',
+        '        recommendedTemp,',
+        '        recommendedRepeatPenalty,',
         '        note:',
         '            guestCount === 0',
-        "                ? 'แชทเดี่ยว (1 ตัวละคร) -> Context ' + recommendedContext",
-        "                : 'ร่วมฉาก ' + totalCharacters + ' ตัวละคร (ตัวหลัก + เสริม ' + guestCount + ') -> แนะนำ Context ' + recommendedContext,",
+        '                ? "แชทเดี่ยว (1 ตัวละคร) -> Context " + recommendedContext',
+        '                : "ร่วมฉาก " + totalCharacters + " ตัวละคร (ตัวหลัก + เสริม " + guestCount + ") -> แนะนำ Context " + recommendedContext,',
         '    }',
         '}',
         '',
     ].join('\n')
 )
 
-// 2) Store หลักของโหมด Whif AI (แยก persist key ชัดเจนเพื่อไม่ชนกับ store เดิม)
+// 2) Store หลักของโหมด Whif AI (รองรับเพิ่ม/ลดค่าเอง, ย้อนกลับ, แท็กจากโมเดล และบันทึกนิสัย)
 writeUpstreamFile(
     'lib/state/whifCastStore.ts',
     [
-        "import { create } from 'zustand'",
-        "import { persist } from 'zustand/middleware'",
+        'import { create } from "zustand"',
+        'import { createJSONStorage, persist, StateStorage } from "zustand/middleware"',
         '',
-        "import { createMMKVStorage } from '@lib/storage/MMKV'",
+        'import { createMMKVStorage } from "@lib/storage/MMKV"',
         '',
         'export const WHIF_STATUS_KEYS = [',
-        "    'affection',",
-        "    'trust',",
-        "    'shyness',",
-        "    'boldness',",
-        "    'desire',",
-        "    'comfort',",
-        "    'arousal',",
+        '    "affection",',
+        '    "trust",',
+        '    "shyness",',
+        '    "boldness",',
+        '    "desire",',
+        '    "comfort",',
+        '    "arousal",',
         '] as const',
         '',
         'export type WhifStatusKey = (typeof WHIF_STATUS_KEYS)[number]',
         'export type WhifStatusMap = Record<WhifStatusKey, number>',
         '',
         'export const WHIF_STATUS_TH: Record<WhifStatusKey, string> = {',
-        "    affection: 'สนิท',",
-        "    trust: 'ไว้ใจ',",
-        "    shyness: 'เขิน',",
-        "    boldness: 'กล้า',",
-        "    desire: 'ปรารถนา',",
-        "    comfort: 'สบายใจ',",
-        "    arousal: 'เงี่ยน',",
+        '    affection: "สนิท",',
+        '    trust: "ไว้ใจ",',
+        '    shyness: "เขิน",',
+        '    boldness: "กล้า",',
+        '    desire: "ปรารถนา",',
+        '    comfort: "สบายใจ",',
+        '    arousal: "เงี่ยน",',
         '}',
         '',
         'export const WHIF_TRAIT_POOL: { label: string; nsfw?: boolean; bias: Partial<WhifStatusMap> }[] = [',
-        "    { label: 'ขี้อ้อน', bias: { affection: 15, comfort: 10 } },",
-        "    { label: 'ปากแข็งใจอ่อน', bias: { shyness: 25, desire: 10, comfort: -5 } },",
-        "    { label: 'ขี้หึง', bias: { affection: 10, trust: -10 } },",
-        "    { label: 'ชอบแกล้ง', bias: { boldness: 20, comfort: 10 } },",
-        "    { label: 'ชอบเป็นฝ่ายนำ', bias: { boldness: 25, desire: 15 } },",
-        "    { label: 'ชอบให้อีกฝ่ายนำ', bias: { shyness: 15, comfort: 10 } },",
-        "    { label: 'ขี้อายแต่ลึกๆ กล้า', bias: { shyness: 20, boldness: 15 } },",
-        "    { label: 'ยั่วยวนเปิดเผย (NSFW)', nsfw: true, bias: { desire: 25, arousal: 20, boldness: 15 } },",
-        "    { label: 'เขินง่ายแต่ใฝ่รู้เรื่องบนเตียง (NSFW)', nsfw: true, bias: { shyness: 25, desire: 20, arousal: 10 } },",
-        "    { label: 'เร่าร้อนตามอารมณ์เมื่อสบายใจ (NSFW)', nsfw: true, bias: { desire: 20, arousal: 25, comfort: 15 } },",
+        '    { label: "ขี้อ้อน", bias: { affection: 15, comfort: 10 } },',
+        '    { label: "ปากแข็งใจอ่อน", bias: { shyness: 25, desire: 10, comfort: -5 } },',
+        '    { label: "ขี้หึง", bias: { affection: 10, trust: -10 } },',
+        '    { label: "ชอบแกล้ง", bias: { boldness: 20, comfort: 10 } },',
+        '    { label: "ชอบเป็นฝ่ายนำ", bias: { boldness: 25, desire: 15 } },',
+        '    { label: "ชอบให้อีกฝ่ายนำ", bias: { shyness: 15, comfort: 10 } },',
+        '    { label: "ขี้อายแต่ลึกๆ กล้า", bias: { shyness: 20, boldness: 15 } },',
+        '    { label: "ยั่วยวนเปิดเผย (NSFW)", nsfw: true, bias: { desire: 25, arousal: 20, boldness: 15 } },',
+        '    { label: "เขินง่ายแต่ใฝ่รู้เรื่องบนเตียง (NSFW)", nsfw: true, bias: { shyness: 25, desire: 20, arousal: 10 } },',
+        '    { label: "เร่าร้อนตามอารมณ์เมื่อสบายใจ (NSFW)", nsfw: true, bias: { desire: 20, arousal: 25, comfort: 15 } },',
         ']',
         '',
         'export type CharacterPersonaCard = {',
@@ -136,13 +146,59 @@ writeUpstreamFile(
         'type WhifCastStore = {',
         '    personas: Record<string, CharacterPersonaCard>',
         '    rooms: Record<string, WhifRoomState>',
+        '    lastAutoTuneSummary: string',
         '    registerOrRandomizePersona: (id: string, name?: string, includeNsfw?: boolean) => CharacterPersonaCard',
         '    ensureRoom: (chatId: string, mainCharacterId?: string, mainCharacterName?: string) => WhifRoomState',
         '    toggleGuestCharacter: (chatId: string, guestId: string, guestName?: string) => void',
         '    adjustStatus: (chatId: string, key: WhifStatusKey, delta: number) => void',
         '    undoStatus: (chatId: string) => void',
         '    applyModelTagDelta: (chatId: string, rawText: string) => string',
+        '    setAutoTuneSummary: (summary: string) => void',
         '    buildScenePrompt: (chatId: string) => string',
+        '}',
+        '',
+        'const memoryFallback = new Map<string, string>()',
+        '',
+        'function buildSafeStorage(): StateStorage {',
+        '    let mmkv: StateStorage | null = null',
+        '    try {',
+        '        mmkv = createMMKVStorage() as unknown as StateStorage',
+        '    } catch {',
+        '        mmkv = null',
+        '    }',
+        '    return {',
+        '        getItem: (name: string) => {',
+        '            try {',
+        '                if (mmkv && typeof mmkv.getItem === "function") {',
+        '                    const val = mmkv.getItem(name)',
+        '                    if (val !== null && val !== undefined) return val',
+        '                }',
+        '            } catch {',
+        '                // fallback below',
+        '            }',
+        '            return memoryFallback.get(name) ?? null',
+        '        },',
+        '        setItem: (name: string, value: string) => {',
+        '            memoryFallback.set(name, value)',
+        '            try {',
+        '                if (mmkv && typeof mmkv.setItem === "function") {',
+        '                    mmkv.setItem(name, value)',
+        '                }',
+        '            } catch {',
+        '                // ignore write error on fallback',
+        '            }',
+        '        },',
+        '        removeItem: (name: string) => {',
+        '            memoryFallback.delete(name)',
+        '            try {',
+        '                if (mmkv && typeof mmkv.removeItem === "function") {',
+        '                    mmkv.removeItem(name)',
+        '                }',
+        '            } catch {',
+        '                // ignore remove error on fallback',
+        '            }',
+        '        },',
+        '    }',
         '}',
         '',
         'function clamp100(n: number) {',
@@ -150,7 +206,7 @@ writeUpstreamFile(
         '    return Math.max(0, Math.min(100, Math.round(n)))',
         '}',
         '',
-        "export function levelWordTh(v: number): 'ต่ำ' | 'กลาง' | 'สูง' {",
+        'export function levelWordTh(v: number): "ต่ำ" | "กลาง" | "สูง" {',
         '    if (v >= 67) return "สูง"',
         '    if (v >= 34) return "กลาง"',
         '    return "ต่ำ"',
@@ -174,8 +230,13 @@ writeUpstreamFile(
         '        (set, get) => ({',
         '            personas: {},',
         '            rooms: {},',
+        '            lastAutoTuneSummary: "ยังไม่ได้กด Auto-tune"',
         '',
-        "            registerOrRandomizePersona: (id, name = 'ตัวละคร', includeNsfw = true) => {",
+        '            setAutoTuneSummary: (summary: string) => {',
+        '                set({ lastAutoTuneSummary: String(summary || "") })',
+        '            },',
+        '',
+        '            registerOrRandomizePersona: (id, name = "ตัวละคร", includeNsfw = true) => {',
         '                const safeId = String(id || "draft-character")',
         '                const rawPool = WHIF_TRAIT_POOL.filter((t) => includeNsfw || !t.nsfw)',
         '                const pool = rawPool.length > 0 ? rawPool : WHIF_TRAIT_POOL',
@@ -221,8 +282,8 @@ writeUpstreamFile(
         '                return card',
         '            },',
         '',
-        "            ensureRoom: (chatId, mainCharacterId = 'main', mainCharacterName = 'ตัวละครหลัก') => {",
-        "                const safeChat = String(chatId || 'default-room')",
+        '            ensureRoom: (chatId, mainCharacterId = "main", mainCharacterName = "ตัวละครหลัก") => {',
+        '                const safeChat = String(chatId || "default-room")',
         '                const prevRooms = get().rooms ?? {}',
         '                const existing = prevRooms[safeChat]',
         '                if (existing) return existing',
@@ -244,7 +305,7 @@ writeUpstreamFile(
         '            },',
         '',
         '            toggleGuestCharacter: (chatId, guestId, guestName) => {',
-        "                const safeChat = String(chatId || 'default-room')",
+        '                const safeChat = String(chatId || "default-room")',
         '                const safeGuestId = String(guestId)',
         '                const room = get().ensureRoom(safeChat)',
         '                if (guestName && !(get().personas ?? {})[safeGuestId]) {',
@@ -268,7 +329,7 @@ writeUpstreamFile(
         '            },',
         '',
         '            adjustStatus: (chatId, key, delta) => {',
-        "                const safeChat = String(chatId || 'default-room')",
+        '                const safeChat = String(chatId || "default-room")',
         '                const room = get().ensureRoom(safeChat)',
         '                const nextVal = clamp100((room.values[key] ?? 0) + delta)',
         '                if (nextVal === room.values[key]) return',
@@ -287,7 +348,7 @@ writeUpstreamFile(
         '            },',
         '',
         '            undoStatus: (chatId) => {',
-        "                const safeChat = String(chatId || 'default-room')",
+        '                const safeChat = String(chatId || "default-room")',
         '                const room = (get().rooms ?? {})[safeChat]',
         '                if (!room || !Array.isArray(room.history) || room.history.length === 0) return',
         '                const prev = room.history[room.history.length - 1]',
@@ -305,34 +366,34 @@ writeUpstreamFile(
         '            },',
         '',
         '            applyModelTagDelta: (chatId, rawText) => {',
-        "                const safeChat = String(chatId || 'default-room')",
+        '                const safeChat = String(chatId || "default-room")',
         '                const safeText = String(rawText || "")',
         '                const match = safeText.match(/<<([^>]+)>>/)',
-        "                const cleanText = safeText.replace(/<<[^>]+>>/g, '').trim()",
+        '                const cleanText = safeText.replace(/<<[^>]+>>/g, "").trim()',
         '                if (!match) return cleanText',
         '',
         '                const payload = match[1].trim()',
-        "                if (!payload || payload.includes('ไม่เปลี่ยน')) return cleanText",
+        '                if (!payload || payload.includes("ไม่เปลี่ยน")) return cleanText',
         '',
         '                const room = get().ensureRoom(safeChat)',
         '                const nextValues: WhifStatusMap = { ...room.values }',
         '                const thMap: Record<string, WhifStatusKey> = {',
-        "                    สนิท: 'affection',",
-        "                    ไว้ใจ: 'trust',",
-        "                    เขิน: 'shyness',",
-        "                    กล้า: 'boldness',",
-        "                    ปรารถนา: 'desire',",
-        "                    สบายใจ: 'comfort',",
-        "                    เงี่ยน: 'arousal',",
+        '                    สนิท: "affection",',
+        '                    ไว้ใจ: "trust",',
+        '                    เขิน: "shyness",',
+        '                    กล้า: "boldness",',
+        '                    ปรารถนา: "desire",',
+        '                    สบายใจ: "comfort",',
+        '                    เงี่ยน: "arousal",',
         '                }',
         '',
         '                let posSum = 0',
-        "                for (const part of payload.split('|')) {",
+        '                for (const part of payload.split("|")) {',
         '                    const m = part.trim().match(/^([^\\s+-]+)\\s*([+-])\\s*(\\d+)$/)',
         '                    if (!m) continue',
         '                    const key = thMap[m[1]]',
         '                    if (!key) continue',
-        "                    const sign = m[2] === '-' ? -1 : 1",
+        '                    const sign = m[2] === "-" ? -1 : 1',
         '                    let mag = Math.min(10, Math.max(0, parseInt(m[3], 10)))',
         '                    if (sign > 0) {',
         '                        const rem = Math.max(0, 15 - posSum)',
@@ -358,60 +419,69 @@ writeUpstreamFile(
         '            },',
         '',
         '            buildScenePrompt: (chatId) => {',
-        "                const safeChat = String(chatId || 'default-room')",
+        '                const safeChat = String(chatId || "default-room")',
         '                const room = get().ensureRoom(safeChat)',
         '                const v = room.values',
         '                const statusLine = WHIF_STATUS_KEYS.map(',
-        "                    (k) => WHIF_STATUS_TH[k] + ':' + levelWordTh(v[k])",
-        "                ).join(' | ')",
+        '                    (k) => WHIF_STATUS_TH[k] + ":" + levelWordTh(v[k])',
+        '                ).join(" | ")',
         '',
         '                const mainTraits = room.persona?.traits?.length',
-        "                    ? 'นิสัย ' + room.persona.traits.join(', ') + ' (ปฏิเสธได้)'",
-        "                    : 'ปฏิเสธได้'",
+        '                    ? "นิสัย " + room.persona.traits.join(", ") + " (ปฏิเสธได้)"',
+        '                    : "ปฏิเสธได้"',
         '',
         '                const guests = (room.guestCharacterIds ?? []).map((gid) => {',
         '                    const gp = (get().personas ?? {})[gid]',
         '                    if (!gp) return gid',
-        "                    return gp.name + ' [นิสัย: ' + (gp.traits.join(', ') || 'ทั่วไป') + ']'",
+        '                    return gp.name + " [นิสัย: " + (gp.traits.join(", ") || "ทั่วไป") + "]"',
         '                })',
         '',
         '                const castLine =',
         '                    guests.length > 0',
-        "                        ? 'ตัวละครในฉาก: ' + room.mainCharacterName + ' (หลัก) + ' + guests.join(' / ') + ' (ร่วมฉาก — แยกบทพูดชัดเจน)'",
-        "                        : 'ตัวละครในฉาก: ' + room.mainCharacterName + ' (หลัก)'",
+        '                        ? "ตัวละครในฉาก: " + room.mainCharacterName + " (หลัก) + " + guests.join(" / ") + " (ร่วมฉาก — แยกบทพูดชัดเจน)"',
+        '                        : "ตัวละครในฉาก: " + room.mainCharacterName + " (หลัก)"',
         '',
         '                return [',
-        "                    '[' + castLine + ']',",
-        "                    '[สถานะ ' + room.mainCharacterName + ': ' + statusLine + ' | ' + mainTraits + ']',",
-        "                    '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ | ท้ายคำตอบใส่ <<ชื่อค่า+1..3|ชื่อค่า-1..3>> หรือ <<ไม่เปลี่ยน>>]',",
-        "                ].join('\\n')",
+        '                    "[" + castLine + "]",',
+        '                    "[สถานะ " + room.mainCharacterName + ": " + statusLine + " | " + mainTraits + "]",',
+        '                    "[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ | ท้ายคำตอบใส่ <<ชื่อค่า+1..3|ชื่อค่า-1..3>> หรือ <<ไม่เปลี่ยน>>]",',
+        '                ].join("\\n")',
         '            },',
         '        }),',
         '        {',
-        "            name: 'whif-cast-storage-v1',",
-        '            storage: createMMKVStorage(),',
+        '            name: "whif-cast-storage-v1",',
+        '            storage: createJSONStorage(() => buildSafeStorage()),',
         '            version: 1,',
         '        }',
         '    )',
         ')',
         '',
+        'export function processModelReplyWithWhif(chatId: string, rawText: string): string {',
+        '    try {',
+        '        return useWhifCastStore.getState().applyModelTagDelta(chatId, rawText)',
+        '    } catch {',
+        '        return String(rawText || "").replace(/<<[^>]+>>/g, "").trim()',
+        '    }',
+        '}',
+        '',
     ].join('\n')
 )
 
-// 3) แถบสุ่มนิสัยในหน้าสร้างตัวละคร (ป้องกันการกดซ้ำและกัน error ใน handler)
+// 3) แถบสุ่มนิสัยในหน้าสร้างตัวละคร
 writeUpstreamFile(
     'components/views/WhifTraitRandomizer.tsx',
     [
-        "import React, { useState } from 'react'",
-        "import { Text, TouchableOpacity, View } from 'react-native'",
-        "import { useWhifCastStore } from '@lib/state/whifCastStore'",
+        'import React, { useState } from "react"',
+        'import { Text, TouchableOpacity, View } from "react-native"',
+        'import { useWhifCastStore } from "@lib/state/whifCastStore"',
         '',
         'type Props = {',
         '    characterId?: string',
         '    characterName?: string',
+        '    onApplyTraits?: (traitsText: string, summaryLine: string) => void',
         '}',
         '',
-        "export default function WhifTraitRandomizer({ characterId = 'draft-character', characterName }: Props) {",
+        'export default function WhifTraitRandomizer({ characterId = "draft-character", characterName, onApplyTraits }: Props) {',
         '    const [includeNsfw, setIncludeNsfw] = useState(true)',
         '    const [busy, setBusy] = useState(false)',
         '    const persona = useWhifCastStore((s) => (s.personas ? s.personas[characterId] : undefined))',
@@ -421,7 +491,12 @@ writeUpstreamFile(
         '        if (busy) return',
         '        setBusy(true)',
         '        try {',
-        "            randomize(characterId, characterName || 'ตัวละครใหม่', includeNsfw)",
+        '            const card = randomize(characterId, characterName || "ตัวละครใหม่", includeNsfw)',
+        '            const traitsText = card.traits.join(", ")',
+        '            const summaryLine = "นิสัยเริ่มต้น: " + traitsText + " (ปฏิเสธได้)"',
+        '            if (typeof onApplyTraits === "function") {',
+        '                onApplyTraits(traitsText, summaryLine)',
+        '            }',
         '        } finally {',
         '            setBusy(false)',
         '        }',
@@ -437,7 +512,7 @@ writeUpstreamFile(
         '                    onPress={() => setIncludeNsfw((v) => !v)}',
         '                    style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: includeNsfw ? "#7c2d12" : "#334155" }}>',
         '                    <Text style={{ color: "#fff", fontSize: 11 }}>',
-        "                        {includeNsfw ? 'รวม NSFW: เปิด' : 'รวม NSFW: ปิด'}",
+        '                        {includeNsfw ? "รวม NSFW: เปิด" : "รวม NSFW: ปิด"}',
         '                    </Text>',
         '                </TouchableOpacity>',
         '            </View>',
@@ -449,8 +524,8 @@ writeUpstreamFile(
         '            </TouchableOpacity>',
         '            <Text style={{ color: "#cbd5e1", fontSize: 12 }}>',
         '                {traitsList.length > 0',
-        "                    ? 'นิสัยที่สุ่มได้: ' + traitsList.join(', ') + ' (ปฏิเสธได้)'",
-        '                    : \'ยังไม่ได้สุ่มนิสัย — แตะปุ่ม "สุ่มนิสัย" เพื่อสุ่มค่าเริ่มต้น\'}',
+        '                    ? "นิสัยที่สุ่มได้: " + traitsList.join(", ") + " (ปฏิเสธได้)"',
+        '                    : "ยังไม่ได้สุ่มนิสัย — แตะปุ่ม สุ่มนิสัย เพื่อสุ่มค่าเริ่มต้น"}',
         '            </Text>',
         '        </View>',
         '    )',
@@ -459,25 +534,78 @@ writeUpstreamFile(
     ].join('\n')
 )
 
-// 4) แถบสถานะ 7 ค่า + ปุ่มดึงตัวละครเข้าฉาก ในหน้าแชท
+// 4) ปุ่ม Auto-tune สำหรับหน้า Model Setting (ปรับค่า context และ sampler แบบปลอดภัย)
+writeUpstreamFile(
+    'components/views/WhifModelAutoTune.tsx',
+    [
+        'import React, { useState } from "react"',
+        'import { Text, TouchableOpacity, View } from "react-native"',
+        'import { useWhifCastStore } from "@lib/state/whifCastStore"',
+        'import { computeCastContext } from "@lib/utils/castContextScaler"',
+        '',
+        'type Props = {',
+        '    guestCount?: number',
+        '    currentContext?: number',
+        '    onTuneApplied?: (preset: { contextLength: number; temperature: number; repeatPenalty: number; summary: string }) => void',
+        '}',
+        '',
+        'export default function WhifModelAutoTune({ guestCount = 0, currentContext, onTuneApplied }: Props) {',
+        '    const summary = useWhifCastStore((s) => s.lastAutoTuneSummary)',
+        '    const setSummary = useWhifCastStore((s) => s.setAutoTuneSummary)',
+        '    const [appliedCount, setAppliedCount] = useState(0)',
+        '',
+        '    const handleAutoTune = () => {',
+        '        const res = computeCastContext({ guestCount, currentContext })',
+        '        const text = "Auto-Tune: Context " + res.recommendedContext + " | Temp " + res.recommendedTemp + " | Penalty " + res.recommendedRepeatPenalty',
+        '        setSummary(text)',
+        '        setAppliedCount((c) => c + 1)',
+        '        if (typeof onTuneApplied === "function") {',
+        '            onTuneApplied({',
+        '                contextLength: res.recommendedContext,',
+        '                temperature: res.recommendedTemp,',
+        '                repeatPenalty: res.recommendedRepeatPenalty,',
+        '                summary: text,',
+        '            })',
+        '        }',
+        '    }',
+        '',
+        '    return (',
+        '        <View style={{ marginHorizontal: 16, marginVertical: 8, padding: 12, borderRadius: 10, backgroundColor: "#1b1c26", gap: 8 }}>',
+        '            <Text style={{ color: "#f9fafb", fontSize: 13, fontWeight: "700" }}>Auto-Tune ค่าโมเดล & Sampler (Whif Mode)</Text>',
+        '            <TouchableOpacity',
+        '                onPress={handleAutoTune}',
+        '                style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: "#059669", alignItems: "center" }}>',
+        '                <Text style={{ color: "#fff", fontSize: 12, fontWeight: "700" }}>Auto-Tune ค่าอัตโนมัติ</Text>',
+        '            </TouchableOpacity>',
+        '            <Text style={{ color: "#cbd5e1", fontSize: 11 }}>',
+        '                {summary + (appliedCount > 0 ? " (" + appliedCount + "x)" : "")}',
+        '            </Text>',
+        '        </View>',
+        '    )',
+        '}',
+        '',
+    ].join('\n')
+)
+
+// 5) แถบสถานะ 7 ค่า + ปุ่มดึงตัวละครเข้าฉาก (วางด้านบน ไม่ทับช่องพิมพ์)
 writeUpstreamFile(
     'components/views/WhifCastBar.tsx',
     [
-        "import React, { useEffect, useState } from 'react'",
-        "import { Modal, Text, TouchableOpacity, View } from 'react-native'",
-        "import { levelWordTh, useWhifCastStore, WHIF_STATUS_KEYS, WHIF_STATUS_TH } from '@lib/state/whifCastStore'",
-        "import { computeCastContext } from '@lib/utils/castContextScaler'",
+        'import React, { useEffect, useState } from "react"',
+        'import { Modal, Text, TouchableOpacity, View } from "react-native"',
+        'import { levelWordTh, useWhifCastStore, WHIF_STATUS_KEYS, WHIF_STATUS_TH } from "@lib/state/whifCastStore"',
+        'import { computeCastContext } from "@lib/utils/castContextScaler"',
         '',
         'const SAMPLE_GUESTS = [',
-        "    { id: 'guest_friend_1', name: 'เพื่อนสนิทตัวป่วน' },",
-        "    { id: 'guest_rival_2', name: 'รุ่นพี่สายยั่ว' },",
-        "    { id: 'guest_ally_3', name: 'คนคุ้นเคยสายซัพพอร์ต' },",
+        '    { id: "guest_friend_1", name: "เพื่อนสนิทตัวป่วน" },',
+        '    { id: "guest_rival_2", name: "รุ่นพี่สายยั่ว" },',
+        '    { id: "guest_ally_3", name: "คนคุ้นเคยสายซัพพอร์ต" },',
         ']',
         '',
         'type Props = { chatId?: string | number | null }',
         '',
         'export default function WhifCastBar({ chatId }: Props) {',
-        "    const roomId = String(chatId ?? 'default-room')",
+        '    const roomId = String(chatId ?? "default-room")',
         '    const [pickerOpen, setPickerOpen] = useState(false)',
         '    const room = useWhifCastStore((s) => (s.rooms ? s.rooms[roomId] : undefined))',
         '    const ensureRoom = useWhifCastStore((s) => s.ensureRoom)',
@@ -489,7 +617,7 @@ writeUpstreamFile(
         '',
         '    const active = room ?? {',
         '        chatId: roomId,',
-        "        mainCharacterName: 'ตัวละครหลัก',",
+        '        mainCharacterName: "ตัวละครหลัก",',
         '        guestCharacterIds: [],',
         '        values: { affection: 0, trust: 0, shyness: 30, boldness: 30, desire: 0, comfort: 40, arousal: 0 },',
         '        history: [],',
@@ -501,24 +629,24 @@ writeUpstreamFile(
         '    const ctxInfo = computeCastContext({ guestCount: guests.length })',
         '',
         '    return (',
-        '        <View style={{ paddingHorizontal: 10, paddingVertical: 6, backgroundColor: "#14151f", gap: 6 }}>',
-        '            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 6 }}>',
+        '        <View style={{ backgroundColor: "#14151f", paddingBottom: 6 }}>',
+        '            <View style={{ paddingHorizontal: 10, paddingVertical: 6, flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 6, borderBottomWidth: 1, borderBottomColor: "#1f2937" }}>',
         '                <Text style={{ color: "#f3f4f6", fontSize: 11, fontWeight: "700", flex: 1 }} numberOfLines={1}>',
-        '                    Whif Mode • {ctxInfo.note}',
+        '                    {"Whif Mode • " + ctxInfo.note}',
         '                </Text>',
         '                <TouchableOpacity onPress={() => setPickerOpen(true)} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: "#4f46e5" }}>',
-        '                    <Text style={{ color: "#fff", fontSize: 10, fontWeight: "700" }}>+ ดึงตัวละคร ({guests.length})</Text>',
+        '                    <Text style={{ color: "#fff", fontSize: 10, fontWeight: "700" }}>{"+ ดึงตัวละคร (" + guests.length + ")"}</Text>',
         '                </TouchableOpacity>',
         '                <TouchableOpacity onPress={() => undoStatus(roomId)} disabled={historyList.length === 0} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: "#374151", opacity: historyList.length === 0 ? 0.4 : 1 }}>',
         '                    <Text style={{ color: "#fff", fontSize: 10 }}>ย้อนกลับ</Text>',
         '                </TouchableOpacity>',
         '            </View>',
-        '            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>',
+        '            <View style={{ flexDirection: "row", flexWrap: "wrap", paddingHorizontal: 10, paddingTop: 4, gap: 5 }}>',
         '                {WHIF_STATUS_KEYS.map((key) => {',
         '                    const val = active.values[key] ?? 0',
         '                    return (',
         '                        <View key={key} style={{ flexDirection: "row", alignItems: "center", backgroundColor: "#1f2937", borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, gap: 3 }}>',
-        '                            <Text style={{ color: "#f9fafb", fontSize: 10 }}>{WHIF_STATUS_TH[key]}:{levelWordTh(val)}({val})</Text>',
+        '                            <Text style={{ color: "#f9fafb", fontSize: 10 }}>{WHIF_STATUS_TH[key] + ":" + levelWordTh(val) + "(" + val + ")"}</Text>',
         '                            <TouchableOpacity onPress={() => adjustStatus(roomId, key, -5)} style={{ paddingHorizontal: 3 }}>',
         '                                <Text style={{ color: "#fca5a5", fontSize: 12, fontWeight: "700" }}>-</Text>',
         '                            </TouchableOpacity>',
@@ -539,7 +667,7 @@ writeUpstreamFile(
         '                            return (',
         '                                <TouchableOpacity key={g.id} onPress={() => toggleGuest(roomId, g.id, g.name)} style={{ padding: 10, borderRadius: 8, backgroundColor: selected ? "#312e81" : "#2b2d3d", flexDirection: "row", justifyContent: "space-between" }}>',
         '                                    <Text style={{ color: "#fff", fontSize: 12 }}>{g.name}</Text>',
-        "                                    <Text style={{ color: selected ? '#a5b4fc' : '#94a3b8', fontSize: 12 }}>{selected ? 'อยู่ในฉาก ✓' : 'แตะเพื่อดึงเข้า'}</Text>",
+        '                                    <Text style={{ color: selected ? "#a5b4fc" : "#94a3b8", fontSize: 12 }}>{selected ? "อยู่ในฉาก ✓" : "แตะเพื่อดึงเข้า"}</Text>',
         '                                </TouchableOpacity>',
         '                            )',
         '                        })}',
@@ -556,35 +684,75 @@ writeUpstreamFile(
     ].join('\n')
 )
 
-// 5) แทรก <WhifTraitRandomizer /> ในหน้าสร้างตัวละคร (เฉพาะจุดปิดที่ปลอดภัย)
+// 6) แทรก <WhifTraitRandomizer /> ในหน้าสร้าง/แก้ไขตัวละคร และพยายามผูกกับ description/persona state
 safePatch('screens/CharacterEditorScreen.tsx', [
     (src) => {
         if (src.includes('WhifTraitRandomizer')) return src
-        if (!src.includes('</SafeAreaView>') && !src.includes('</ScrollView>') && !src.includes('</KeyboardAwareScrollView>')) {
-            return src
-        }
-        const out = "import WhifTraitRandomizer from '@components/views/WhifTraitRandomizer'\n" + src
-        if (out.includes('</SafeAreaView>')) {
-            return out.replace('</SafeAreaView>', '<WhifTraitRandomizer />\n        </SafeAreaView>')
-        }
-        if (out.includes('</ScrollView>')) {
-            return out.replace('</ScrollView>', '<WhifTraitRandomizer />\n            </ScrollView>')
-        }
-        return out.replace('</KeyboardAwareScrollView>', '<WhifTraitRandomizer />\n            </KeyboardAwareScrollView>')
+        const containerTag = src.includes('</SafeAreaView>')
+            ? '</SafeAreaView>'
+            : src.includes('</ScrollView>')
+            ? '</ScrollView>'
+            : src.includes('</KeyboardAwareScrollView>')
+            ? '</KeyboardAwareScrollView>'
+            : null
+        if (!containerTag) return src
+
+        const setterMatch = src.match(/const\s+\[(\w+Description|\w*desc\w*),\s*(set\w+)\]\s*=\s*useState/i)
+        const propLine = setterMatch
+            ? ' onApplyTraits={(_traits, summaryLine) => { ' + setterMatch[2] + '((prev: string) => prev && prev.includes(summaryLine) ? prev : [prev, summaryLine].filter(Boolean).join("\\n")) }}'
+            : ''
+
+        const out = 'import WhifTraitRandomizer from "@components/views/WhifTraitRandomizer"\n' + src
+        return out.replace(containerTag, '<WhifTraitRandomizer' + propLine + ' />\n        ' + containerTag)
     },
 ])
 
-// 6) แสดง <WhifCastBar /> ในหน้าแชท
+// 7) แทรก <WhifModelAutoTune /> ในหน้า Model Setting
+for (const modelScreen of [
+    'screens/ModelSettingsScreen.tsx',
+    'screens/SettingsScreen/ModelSettingsScreen.tsx',
+    'screens/ModelsScreen/index.tsx',
+    'screens/SettingsScreen/index.tsx',
+]) {
+    safePatch(modelScreen, [
+        (src) => {
+            if (src.includes('WhifModelAutoTune')) return src
+            const containerTag = src.includes('</ScrollView>')
+                ? '</ScrollView>'
+                : src.includes('</SafeAreaView>')
+                ? '</SafeAreaView>'
+                : src.includes('</View>')
+                ? '</View>'
+                : null
+            if (!containerTag) return src
+            const out = 'import WhifModelAutoTune from "@components/views/WhifModelAutoTune"\n' + src
+            return out.replace(containerTag, '<WhifModelAutoTune />\n        ' + containerTag)
+        },
+    ])
+}
+
+// 8) แสดง <WhifCastBar /> ด้านบนของหน้าแชท (ไม่ทับช่องพิมพ์ด้านล่าง) และเรียก processModelReplyWithWhif เมื่อรับคำตอบ
 for (const file of ['screens/ChatScreen/index.tsx', 'screens/ChatScreen/ChatWindow/index.tsx']) {
     safePatch(file, [
         (src) => {
-            if (src.includes('WhifCastBar')) return src
-            if (!src.includes('</SafeAreaView>') && !src.includes('<ChatInput')) return src
-            const out = "import WhifCastBar from '@components/views/WhifCastBar'\n" + src
-            if (out.includes('<ChatInput')) {
-                return out.replace('<ChatInput', '<WhifCastBar chatId="active" />\n            <ChatInput')
+            let next = src
+            if (!next.includes('WhifCastBar')) {
+                const targetTag = next.includes('<ChatHeader')
+                    ? '<ChatHeader'
+                    : next.includes('<SafeAreaView')
+                    ? '<SafeAreaView'
+                    : next.includes('<View')
+                    ? '<View'
+                    : null
+                if (targetTag) {
+                    next = 'import WhifCastBar from "@components/views/WhifCastBar"\n' + next
+                    next = next.replace(targetTag, '<WhifCastBar chatId="active" />\n            ' + targetTag)
+                }
             }
-            return out.replace('</SafeAreaView>', '<WhifCastBar chatId="active" />\n        </SafeAreaView>')
+            if (!next.includes('processModelReplyWithWhif')) {
+                next = 'import { processModelReplyWithWhif } from "@lib/state/whifCastStore"\n' + next
+            }
+            return next
         },
     ])
 }
