@@ -76,15 +76,18 @@ jobs:
         working-directory: upstream
         run: npm ci
 
-      - name: Add auto-config feature (new files + app/models.tsx wrapper)
+      - name: Add auto-config button (new files + app/models.tsx wrapper)
         run: node scripts/apply-autoconfig.mjs upstream
 
-      - name: Typecheck new files (fails fast, before the long native build)
+      - name: Add status bars, trait randomizer and tag handling
+        run: node scripts/apply-status.mjs upstream
+
+      - name: Typecheck our changes (stops early if there is an error)
         working-directory: upstream
         run: |
           npx tsc --noEmit --pretty false 2>&1 | tee ../tsc.log || true
-          if grep -E "^(lib/autoconfig|app/models\.tsx)" ../tsc.log; then
-            echo "::error::Type errors in the auto-config files, see the lines above"
+          if grep -E "^(lib/autoconfig|lib/status|app/models\.tsx|app/chat\.tsx|lib/engine/generation/(inputs|lifecycle)\.ts|screens/CharacterEditorScreen\.tsx)" ../tsc.log; then
+            echo "::error::Type errors in our changes, see the lines above"
             exit 1
           fi
 
