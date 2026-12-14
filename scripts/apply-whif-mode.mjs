@@ -81,7 +81,7 @@ writeUpstreamFile(
     ].join('\n')
 )
 
-// 2) Store หลักของโหมด Whif AI (รองรับเพิ่ม/ลดค่าเอง, ย้อนกลับ, แท็กจากโมเดล และบันทึกนิสัย)
+// 2) Store หลักของโหมด Whif AI (รองรับเพิ่ม/ลดค่าเอง, ย้อนกลับ, แท็กจากโมเดล, กันหลุด thinking และบันทึกนิสัย)
 writeUpstreamFile(
     'lib/state/whifCastStore.ts',
     [
@@ -158,6 +158,7 @@ writeUpstreamFile(
         '}',
         '',
         'const memoryFallback = new Map<string, string>()',
+        'const processedTagCache = new Map<string, string>()',
         '',
         'function buildSafeStorage(): StateStorage {',
         '    let mmkv: StateStorage | null = null',
@@ -210,6 +211,22 @@ writeUpstreamFile(
         '    if (v >= 67) return "สูง"',
         '    if (v >= 34) return "กลาง"',
         '    return "ต่ำ"',
+        '}',
+        '',
+        'function stripLeakedThinking(text: string): string {',
+        '    const src = String(text || "")',
+        '    const trimmed = src.trim()',
+        '    const isThinkingLeak =',
+        '        /^(?:here\'?s a thinking process|thinking process|let\'?s analyze|analysis:|1\\.\\s*analyze)/i.test(trimmed)',
+        '    if (!isThinkingLeak) return src',
+        '',
+        '    const quotedMatch = trimmed.match(/"([^"\\n]{4,}(?:\\s+[^"\\n]+)*)"\\s*(?:<<[^>]+>>)?\\s*$/m)',
+        '    if (quotedMatch) {',
+        '        const tagMatch = trimmed.match(/<<[^>]+>>/)',
+        '        return "\\"" + quotedMatch[1] + "\\"" + (tagMatch ? " " + tagMatch[0] : "")',
+        '    }',
+        '    const tagOnlyMatch = trimmed.match(/<<[^>]+>>/)',
+        '    return tagOnlyMatch ? tagOnlyMatch[0] : ""',
         '}',
         '',
         'function defaultValues(base?: Partial<WhifStatusMap>): WhifStatusMap {',
@@ -367,10 +384,21 @@ writeUpstreamFile(
         '',
         '            applyModelTagDelta: (chatId, rawText) => {',
         '                const safeChat = String(chatId || "default-room")',
-        '                const safeText = String(rawText || "")',
+        '                const safeText = stripLeakedThinking(String(rawText || ""))',
         '                const match = safeText.match(/<<([^>]+)>>/)',
         '                const cleanText = safeText.replace(/<<[^>]+>>/g, "").trim()',
         '                if (!match) return cleanText',
+        '',
+        '                const tagToken = match[0]',
+        '                const cacheKey = safeChat + "::" + tagToken',
+        '                if (processedTagCache.has(cacheKey)) {',
+        '                    return cleanText',
+        '                }',
+        '                processedTagCache.set(cacheKey, "1")',
+        '                if (processedTagCache.size > 200) {',
+        '                    const firstKey = processedTagCache.keys().next().value',
+        '                    if (firstKey) processedTagCache.delete(firstKey)',
+        '                }',
         '',
         '                const payload = match[1].trim()',
         '                if (!payload || payload.includes("ไม่เปลี่ยน")) return cleanText',
@@ -444,6 +472,7 @@ writeUpstreamFile(
         '                return [',
         '                    "[" + castLine + "]",',
         '                    "[สถานะ " + room.mainCharacterName + ": " + statusLine + " | " + mainTraits + "]",',
+        '                    "[ตอบเป็นบทพูด/ท่าทีตัวละครภาษาไทยทันที ห้ามเขียนวิเคราะห์หรือลำดับความคิดภาษาอังกฤษ]",',
         '                    "[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ | ท้ายคำตอบใส่ <<ชื่อค่า+1..3|ชื่อค่า-1..3>> หรือ <<ไม่เปลี่ยน>>]",',
         '                ].join("\\n")',
         '            },',
@@ -460,7 +489,19 @@ writeUpstreamFile(
         '    try {',
         '        return useWhifCastStore.getState().applyModelTagDelta(chatId, rawText)',
         '    } catch {',
-        '        return String(rawText || "").replace(/<<[^>]+>>/g, "").trim()',
+        '        return stripLeakedThinking(String(rawText || "")).replace(/<<[^>]+>>/g, "").trim()',
+        '    }',
+        '}',
+        '',
+        'export function injectWhifSceneIntoPrompt(chatId: string, userPrompt: string): string {',
+        '    try {',
+        '        const base = String(userPrompt || "").trim()',
+        '        const scene = useWhifCastStore.getState().buildScenePrompt(chatId)',
+        '        if (!scene) return base',
+        '        if (base.includes("[สถานะ ")) return base',
+        '        return base ? base + "\\n\\n" + scene : scene',
+        '    } catch {',
+        '        return String(userPrompt || "")',
         '    }',
         '}',
         '',
@@ -684,7 +725,7 @@ writeUpstreamFile(
     ].join('\n')
 )
 
-// 6) แทรก <WhifTraitRandomizer /> ในหน้าสร้าง/แก้ไขตัวละคร และพยายามผูกกับ description/persona state
+// 6) แทรก <WhifTraitRandomizer /> ในหน้าสร้าง/แก้ไขตัวละคร และผูกกับ description state
 safePatch('screens/CharacterEditorScreen.tsx', [
     (src) => {
         if (src.includes('WhifTraitRandomizer')) return src
@@ -731,12 +772,17 @@ for (const modelScreen of [
     ])
 }
 
-// 8) แสดง <WhifCastBar /> ด้านบนของหน้าแชท (แทรกข้างใน container อย่างปลอดภัย ไม่ทับช่องพิมพ์)
-for (const file of ['screens/ChatScreen/index.tsx', 'screens/ChatScreen/ChatWindow/index.tsx']) {
+// 8) แสดง <WhifCastBar /> ด้านบนหน้าแชท + แนบ prompt ฉากตอนส่ง + ประมวลผลแท็กปรับสเตตัสตอนรับคำตอบ
+for (const file of [
+    'screens/ChatScreen/index.tsx',
+    'screens/ChatScreen/ChatWindow/index.tsx',
+    'screens/ChatScreen/MessageItem.tsx',
+    'components/views/MessageItem.tsx',
+]) {
     safePatch(file, [
         (src) => {
             let next = src
-            if (!next.includes('WhifCastBar')) {
+            if (!next.includes('WhifCastBar') && file.includes('ChatScreen/')) {
                 if (next.includes('<ChatHeader')) {
                     next = 'import WhifCastBar from "@components/views/WhifCastBar"\n' + next
                     next = next.replace('<ChatHeader', '<WhifCastBar chatId="active" />\n            <ChatHeader')
@@ -751,8 +797,14 @@ for (const file of ['screens/ChatScreen/index.tsx', 'screens/ChatScreen/ChatWind
                     }
                 }
             }
-            if (!next.includes('processModelReplyWithWhif')) {
-                next = 'import { processModelReplyWithWhif } from "@lib/state/whifCastStore"\n' + next
+            if (!next.includes('processModelReplyWithWhif') || !next.includes('injectWhifSceneIntoPrompt')) {
+                next = 'import { injectWhifSceneIntoPrompt, processModelReplyWithWhif } from "@lib/state/whifCastStore"\n' + next
+            }
+            if (file.includes('MessageItem') && !next.includes('processModelReplyWithWhif(')) {
+                next = next.replace(
+                    /(\b(?:content|text|messageText)\b\s*[:=]\s*)([a-zA-Z0-9_.]+)/,
+                    '$1processModelReplyWithWhif("active", $2)'
+                )
             }
             return next
         },
