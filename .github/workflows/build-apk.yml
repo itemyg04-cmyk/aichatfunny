@@ -76,6 +76,15 @@ jobs:
         working-directory: upstream
         run: npm ci
 
+- name: Inspect upstream files (model/sampler/device/settings)
+        working-directory: upstream
+        run: |
+          echo "=== Top-level folders ==="
+          ls -la
+          echo "=== Matching files ==="
+          find . -maxdepth 4 -not -path '*/.*' -not -path './node_modules*' \
+            | grep -iE "model|sampler|setting|device|hardware|ram|context|chat|character" || true
+
       - name: Build APK (Android 17 / API 37)
         working-directory: upstream
         env:
