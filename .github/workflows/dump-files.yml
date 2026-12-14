@@ -7,8 +7,11 @@ on:
         description: "ChatterUI tag/branch to read"
         default: "v0.11.0-beta2"
       paths:
-        description: "Space-separated file paths inside ChatterUI"
-        default: "lib/utils/Startup.ts lib/utils/Screen.ts lib/downloads/models.ts lib/engine/Local/Model.ts lib/engine/Local/LlamaLocal.ts lib/engine/Local/payload.ts lib/engine/Local/GGML.ts lib/constants/SamplerData.ts lib/state/samplerStore.ts lib/hooks/ContextLimit.tsx lib/onboarding/store.ts lib/onboarding/connection.ts app/models.tsx"
+        description: "Space-separated exact file paths OR name fragments (a fragment dumps every matching file, max 12 per fragment)"
+        default: "ModelManagerScreen"
+      include_cpu_info:
+        description: "Also print the type definitions of @vali98/react-native-cpu-info"
+        default: "true"
 
 permissions:
   contents: write # needed to publish the dump as a GitHub Release
@@ -28,17 +31,43 @@ jobs:
       - name: Build dump-files.txt
         working-directory: upstream
         env:
-          PATHS: ${{ inputs.paths }}
+          PATHS: ${{ inputs.paths || 'ModelManagerScreen' }}
+          CPU: ${{ inputs.include_cpu_info || 'true' }}
         run: |
-          : > ../dump-files.txt
-          for f in $PATHS; do
+          OUT="$GITHUB_WORKSPACE/dump-files.txt"
+          : > "$OUT"
+          dump_one() {
             {
               echo
-              echo "################ FILE: $f ################"
-              if [ -f "$f" ]; then cat "$f"; else echo "(not found)"; fi
-            } >> ../dump-files.txt
+              echo "################ FILE: $1 ################"
+              cat "$1"
+            } >> "$OUT"
+          }
+          for f in $PATHS; do
+            if [ -f "$f" ]; then
+              dump_one "$f"
+            else
+              matches=$(git ls-files | grep -F -- "$f" | grep -vE '\.(png|jpg|jpeg|webp|ttf|otf|svg)$' | head -n 12 || true)
+              if [ -z "$matches" ]; then
+                echo "################ NOT FOUND: $f ################" >> "$OUT"
+              else
+                echo "$matches" | while read -r m; do dump_one "$m"; done
+              fi
+            fi
           done
-          wc -c ../dump-files.txt
+          if [ "$CPU" = "true" ]; then
+            mkdir -p /tmp/cpu && cd /tmp/cpu
+            npm pack @vali98/react-native-cpu-info@0.2.0 >/dev/null 2>&1 || true
+            tar xzf *.tgz 2>/dev/null || true
+            for g in $(find package -name '*.d.ts' -o -name 'index.ts' -o -name 'index.tsx' 2>/dev/null | grep -v node_modules | head -n 6); do
+              {
+                echo
+                echo "################ CPU-INFO: $g ################"
+                cat "$g"
+              } >> "$GITHUB_WORKSPACE/dump-files.txt"
+            done
+          fi
+          wc -c "$GITHUB_WORKSPACE/dump-files.txt"
 
       - name: Publish as GitHub Release (download from the phone)
         uses: softprops/action-gh-release@v2
