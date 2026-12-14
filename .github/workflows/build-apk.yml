@@ -82,6 +82,10 @@ jobs:
           node scripts/customize.mjs upstream/app.config.js
           node scripts/apply-whif-mode.mjs upstream
 
+      - name: Fast bundle syntax check
+        working-directory: upstream
+        run: npx expo export --platform android --output-dir /tmp/test-bundle
+
       - name: Build APK (Android 17 / API 37)
         working-directory: upstream
         env:
