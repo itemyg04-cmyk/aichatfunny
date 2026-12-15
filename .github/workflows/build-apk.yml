@@ -14,7 +14,7 @@ on:
         default: "com.localchat.th"
 
 permissions:
-  contents: write # needed to publish the APK as a GitHub Release
+  contents: write
 
 jobs:
   build:
@@ -99,15 +99,15 @@ jobs:
           MIN_SDK: "34"
         run: |
           set -euo pipefail
-          node ../scripts/customize.mjs app.config.js
+          CFG_FILE="app.config.js"
+          [ -f "$CFG_FILE" ] || CFG_FILE="app/config.js"
+          node ../scripts/customize.mjs "$CFG_FILE"
           npx expo prebuild --platform android --clean
-          # Gradle 9 defaults to a 512 MiB daemon heap -> OutOfMemoryError. Set it in 3 places.
           sed -i '/^org.gradle.jvmargs/d;/^reactNativeArchitectures/d' android/gradle.properties
           printf '\norg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g\nreactNativeArchitectures=arm64-v8a\n' >> android/gradle.properties
           mkdir -p "$HOME/.gradle"
           printf 'org.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g\norg.gradle.daemon=false\n' >> "$HOME/.gradle/gradle.properties"
           echo "--- android/gradle.properties ---"; cat android/gradle.properties
-          # Force every Android library module (expo-*, react-native-*) to compile against API 37
           cat > "$HOME/force-sdk.gradle" <<'GRADLE'
           allprojects {
             afterEvaluate { p ->
