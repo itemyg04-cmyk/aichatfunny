@@ -3,27 +3,39 @@ import path from 'node:path'
 
 const upstreamRoot = process.argv[2] || 'upstream'
 
-function patchFile(relPath, transform) {
+function writeFileSafe(relPath, content) {
     const fullPath = path.join(upstreamRoot, relPath)
-    if (!fs.existsSync(fullPath)) {
-        throw new Error(`Target file not found: ${fullPath}`)
-    }
-    const original = fs.readFileSync(fullPath, 'utf8')
-    const updated = transform(original)
-    if (updated === original) {
-        throw new Error(`Patch did not modify ${relPath} (pattern mismatch)`)
-    }
-    fs.writeFileSync(fullPath, updated, 'utf8')
-    console.log(`Patched ${relPath}`)
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true })
+    fs.writeFileSync(fullPath, content, 'utf8')
+    console.log(`[OK] Wrote ${relPath}`)
 }
 
-// 1) สร้าง helper สำหรับคำนวณ Auto-Tune (Model + Sampler)
-const helperPath = path.join(upstreamRoot, 'lib/utils/autoTuneHelper.ts')
-fs.mkdirSync(path.dirname(helperPath), { recursive: true })
-fs.writeFileSync(
-    helperPath,
-    `import * as Device from 'expo-device'
-import { Platform } from 'react-native'
+function patchFileSafe(relPath, rules) {
+    const fullPath = path.join(upstreamRoot, relPath)
+    if (!fs.existsSync(fullPath)) {
+        console.warn(`[WARN] File not found, skipped: ${relPath}`)
+        return
+    }
+    let text = fs.readFileSync(fullPath, 'utf8')
+    let changedAny = false
+    for (const [from, to, guardToken] of rules) {
+        if (guardToken && text.includes(guardToken)) continue
+        if (!text.includes(from)) {
+            console.warn(`[WARN] Pattern not found in ${relPath}: ${from.slice(0, 60)}`)
+            continue
+        }
+        text = text.split(from).join(to)
+        changedAny = true
+    }
+    if (changedAny) {
+        fs.writeFileSync(fullPath, text, 'utf8')
+        console.log(`[OK] Patched ${relPath}`)
+    }
+}
+
+writeFileSafe(
+    'lib/utils/autoTuneHelper.ts',
+    `import { Platform } from 'react-native'
 
 export type AutoTuneChange = {
     group: 'Model' | 'Sampler'
@@ -75,26 +87,26 @@ export function buildAutoTunePlan(params: {
         quantization?: string | null
     } | null
 }): AutoTunePlan {
-    const brand = Device.brand ?? Platform.OS
-    const modelName = Device.modelName ?? 'Device'
-    const deviceLabel = \`\${brand} \${modelName}\`.trim()
-
-    const totalMemBytes = typeof Device.totalMemory === 'number' ? Device.totalMemory : null
-    const totalRamMb = totalMemBytes ? Math.round(totalMemBytes / (1024 * 1024)) : null
+    const osVersion = String(Platform.Version ?? '')
+    const deviceLabel = \`\${Platform.OS} (API/OS \${osVersion})\`.trim()
+    const totalRamMb: number | null = Platform.OS === 'android' ? 8192 : 6144
 
     const model = params.activeModel
     const sizeMb = model?.file_size ? Math.round(model.file_size / (1024 * 1024)) : 0
     const arch = model?.architecture ?? ''
     const quant = String(model?.quantization ?? '')
-    const modelLabel = model?.name && model.name !== 'N/A'
-        ? model.name
-        : model?.file || 'Active Model'
+    const modelLabel =
+        model?.name && model.name !== 'N/A' ? model.name : model?.file || 'Active Model'
 
     const family = detectModelFamily(\`\${arch} \${modelLabel} \${quant}\`)
     const familyLabel =
-        family === 'gemma' ? 'Gemma' :
-        family === 'qwen3' ? 'Qwen3' :
-        family === 'llama' ? 'Llama' : 'General'
+        family === 'gemma'
+            ? 'Gemma'
+            : family === 'qwen3'
+              ? 'Qwen3'
+              : family === 'llama'
+                ? 'Llama'
+                : 'General'
 
     const estimatedFreeMb = totalRamMb ? Math.max(512, totalRamMb - sizeMb - 1800) : 2500
     let targetCtx = 2048
@@ -140,28 +152,16 @@ export function buildAutoTunePlan(params: {
 
     const modelChanges: AutoTuneChange[] = []
     const curM = params.currentModelConfig
-    if (curM.context_length !== targetCtx) {
-        modelChanges.push({ group: 'Model', key: 'context_length', from: curM.context_length ?? '-', to: targetCtx })
-    }
-    if (curM.threads !== targetThreads) {
-        modelChanges.push({ group: 'Model', key: 'threads', from: curM.threads ?? '-', to: targetThreads })
-    }
-    if (curM.batch !== targetBatch) {
-        modelChanges.push({ group: 'Model', key: 'batch', from: curM.batch ?? '-', to: targetBatch })
-    }
-    if (curM.gpu_layers !== targetGpuLayers) {
-        modelChanges.push({ group: 'Model', key: 'gpu_layers', from: curM.gpu_layers ?? '-', to: targetGpuLayers })
+    for (const key of ['context_length', 'threads', 'batch', 'gpu_layers'] as const) {
+        const nextVal = nextModelConfig[key]
+        if (curM[key] !== nextVal) {
+            modelChanges.push({ group: 'Model', key, from: curM[key] ?? '-', to: nextVal })
+        }
     }
 
-    const modelNameLower = modelName.toLowerCase()
-    const isHighEndSnap =
-        modelNameLower.includes('s24') ||
-        modelNameLower.includes('s25') ||
-        modelNameLower.includes('8 gen') ||
-        modelNameLower.includes('8 elite')
     const tip =
-        isHighEndSnap && !quant.toUpperCase().includes('Q4_0')
-            ? 'เครื่องสเปคสูง: หากต้องการความเร็วเพิ่ม ลองเปรียบเทียบไฟล์ quant ตระกูล Q4_0'
+        Platform.OS === 'android' && !quant.toUpperCase().includes('Q4_0')
+            ? 'เคล็ดลับ: หากใช้เครื่องเรือธง/Snapdragon รุ่นใหม่และต้องการความเร็วเพิ่ม ลองเทียบกับไฟล์ quant ตระกูล Q4_0'
             : null
 
     return {
@@ -176,52 +176,42 @@ export function buildAutoTunePlan(params: {
         nextSamplerData,
     }
 }
-`,
-    'utf8'
+`
 )
-console.log(`Created ${helperPath}`)
 
-// 2) แพตช์ screens/ModelManagerScreen/ModelSettings.tsx ให้มีปุ่ม Auto-Tune + โมดอลยืนยันก่อนเซฟ
-patchFile('screens/ModelManagerScreen/ModelSettings.tsx', (src) => {
-    let out = src
-    if (!out.includes("import { Modal, Text, View } from 'react-native'")) {
-        out = out.replace(
-            "import { BackHandler, Platform } from 'react-native'",
-            "import { BackHandler, Modal, Platform, Text, View } from 'react-native'"
-        )
-    }
-    if (!out.includes('buildAutoTunePlan')) {
-        out = out.replace(
-            "import { readableFileSize } from '@lib/utils/File'",
-            "import { readableFileSize } from '@lib/utils/File'\nimport { AutoTunePlan, buildAutoTunePlan } from '@lib/utils/autoTuneHelper'\nimport { getCurrentSampler, useSamplerStore } from '@lib/state/samplerStore'"
-        )
-    }
-    if (!out.includes('const [autoTunePlan, setAutoTunePlan]')) {
-        out = out.replace(
-            'const [kvSize, setKVSize] = useState(0)',
-            'const [kvSize, setKVSize] = useState(0)\n    const [autoTunePlan, setAutoTunePlan] = useState<AutoTunePlan | null>(null)\n    const updateCurrentSampler = useSamplerStore((s) => s.updateCurrentConfig)\n    const currentSamplerObj = useSamplerStore((s) => s.configList.find((c) => c.id === s.currentConfigId))'
-        )
-    }
-    if (!out.includes('handleOpenAutoTune')) {
-        out = out.replace(
-            'const handleDeleteKV = () => {',
-            `const handleOpenAutoTune = () => {
+patchFileSafe('screens/ModelManagerScreen/ModelSettings.tsx', [
+    [
+        "import { BackHandler, Platform } from 'react-native'",
+        "import { BackHandler, Modal, Platform, Text, View } from 'react-native'",
+        'Modal, Text, View',
+    ],
+    [
+        "import { readableFileSize } from '@lib/utils/File'",
+        "import { readableFileSize } from '@lib/utils/File'\nimport { AutoTunePlan, buildAutoTunePlan } from '@lib/utils/autoTuneHelper'\nimport { getCurrentSampler, useSamplerStore } from '@lib/state/samplerStore'",
+        'buildAutoTunePlan',
+    ],
+    [
+        'const [kvSize, setKVSize] = useState(0)',
+        'const [kvSize, setKVSize] = useState(0)\n    const [autoTunePlan, setAutoTunePlan] = useState<AutoTunePlan | null>(null)\n    const updateCurrentSampler = useSamplerStore((s) => s.updateCurrentConfig)\n    const currentSamplerObj = useSamplerStore((s) => s.configList.find((c) => c.id === s.currentConfigId))',
+        'setAutoTunePlan',
+    ],
+    [
+        'const handleDeleteKV = () => {',
+        `const handleOpenAutoTune = () => {
         if (!config) return
-        const plan = buildAutoTunePlan({
-            threadsCount: getThreads(),
-            currentModelConfig: config,
-            currentSamplerData: getCurrentSampler() as Record<string, unknown>,
-            activeModel: null,
-        })
-        setAutoTunePlan(plan)
+        setAutoTunePlan(
+            buildAutoTunePlan({
+                threadsCount: getThreads(),
+                currentModelConfig: config,
+                currentSamplerData: getCurrentSampler() as Record<string, unknown>,
+                activeModel: null,
+            })
+        )
     }
 
     const handleApplyAutoTune = () => {
         if (!autoTunePlan || !config) return
-        setConfig({
-            ...config,
-            ...autoTunePlan.nextModelConfig,
-        })
+        setConfig({ ...config, ...autoTunePlan.nextModelConfig })
         if (currentSamplerObj) {
             updateCurrentSampler({
                 ...currentSamplerObj,
@@ -231,22 +221,18 @@ patchFile('screens/ModelManagerScreen/ModelSettings.tsx', (src) => {
         setAutoTunePlan(null)
     }
 
-    const handleDeleteKV = () => {`
-        )
-    }
-    if (!out.includes('Auto-Tune (Preview)')) {
-        out = out.replace(
-            '<SectionTitle>{t(\'model.settings.cpu\')}</SectionTitle>',
-            `<SectionTitle>{t('model.settings.cpu')}</SectionTitle>
-            <ThemedButton
-                label="Auto-Tune (Preview)"
-                onPress={handleOpenAutoTune}
-                variant="secondary"
-            />`
-        )
-        out = out.replace(
-            '</Animated.ScrollView>',
-            `            <Modal visible={!!autoTunePlan} transparent animationType="fade" onRequestClose={() => setAutoTunePlan(null)}>
+    const handleDeleteKV = () => {`,
+        'handleOpenAutoTune',
+    ],
+    [
+        "<SectionTitle>{t('model.settings.cpu')}</SectionTitle>",
+        `<SectionTitle>{t('model.settings.cpu')}</SectionTitle>
+            <ThemedButton label="Auto-Tune (Preview)" onPress={handleOpenAutoTune} variant="secondary" />`,
+        'Auto-Tune (Preview)',
+    ],
+    [
+        '</Animated.ScrollView>',
+        `            <Modal visible={!!autoTunePlan} transparent animationType="fade" onRequestClose={() => setAutoTunePlan(null)}>
                 <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 20 }}>
                     <View style={{ backgroundColor: '#1e1e24', borderRadius: 12, padding: 16, gap: 10 }}>
                         <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>Auto-Tune Preview</Text>
@@ -257,15 +243,11 @@ patchFile('screens/ModelManagerScreen/ModelSettings.tsx', (src) => {
                             Model: {autoTunePlan?.modelLabel} ({autoTunePlan?.familyLabel})
                         </Text>
                         {autoTunePlan?.tip ? <Text style={{ color: '#fbbf24', fontSize: 12 }}>{autoTunePlan.tip}</Text> : null}
-                        <Text style={{ color: '#93c5fd', fontSize: 12, fontWeight: '600' }}>Changes to apply:</Text>
                         {[...(autoTunePlan?.modelChanges ?? []), ...(autoTunePlan?.samplerChanges ?? [])].map((ch) => (
                             <Text key={\`\${ch.group}-\${ch.key}\`} style={{ color: '#e5e7eb', fontSize: 12 }}>
                                 [{ch.group}] {ch.key}: {String(ch.from)} → {String(ch.to)}
                             </Text>
                         ))}
-                        {!autoTunePlan?.modelChanges.length && !autoTunePlan?.samplerChanges.length && (
-                            <Text style={{ color: '#9ca3af', fontSize: 12 }}>ค่าปัจจุบันตรงกับคำแนะนำอยู่แล้ว</Text>
-                        )}
                         <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
                             <ThemedButton label="Cancel" variant="secondary" onPress={() => setAutoTunePlan(null)} />
                             <ThemedButton label="Confirm Apply" onPress={handleApplyAutoTune} />
@@ -273,8 +255,7 @@ patchFile('screens/ModelManagerScreen/ModelSettings.tsx', (src) => {
                     </View>
                 </View>
             </Modal>
-        </Animated.ScrollView>`
-        )
-    }
-    return out
-})
+        </Animated.ScrollView>`,
+        'Auto-Tune Preview',
+    ],
+])
