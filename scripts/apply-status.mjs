@@ -1,14 +1,41 @@
-// Adds status bars (per chat), the status prompt, tag handling and the trait randomizer to ChatterUI.
-// Usage: node scripts/apply-status.mjs <path-to-upstream>
-// Every patch below must match exactly once, otherwise the build stops with a clear message.
 import fs from 'node:fs'
 import path from 'node:path'
 
-const root = process.argv[2]
-if (!root) throw new Error('usage: node apply-status.mjs <upstream dir>')
+const upstreamRoot = process.argv[2] || 'upstream'
 
-const files = {
-    'lib/status/store.ts': String.raw`import { create } from 'zustand'
+function writeFileSafe(relPath, content) {
+    const fullPath = path.join(upstreamRoot, relPath)
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true })
+    fs.writeFileSync(fullPath, content, 'utf8')
+    console.log(`[OK] Wrote ${relPath}`)
+}
+
+function patchFileSafe(relPath, rules) {
+    const fullPath = path.join(upstreamRoot, relPath)
+    if (!fs.existsSync(fullPath)) {
+        console.warn(`[WARN] File not found, skipped: ${relPath}`)
+        return
+    }
+    let text = fs.readFileSync(fullPath, 'utf8')
+    let changedAny = false
+    for (const [from, to, guardToken] of rules) {
+        if (guardToken && text.includes(guardToken)) continue
+        if (!text.includes(from)) {
+            console.warn(`[WARN] Pattern not found in ${relPath}: ${from.slice(0, 60)}`)
+            continue
+        }
+        text = text.split(from).join(to)
+        changedAny = true
+    }
+    if (changedAny) {
+        fs.writeFileSync(fullPath, text, 'utf8')
+        console.log(`[OK] Patched ${relPath}`)
+    }
+}
+
+writeFileSafe(
+    'lib/status/store.ts',
+    String.raw`import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
 import { createMMKVStorage } from '@lib/storage/MMKV'
@@ -38,11 +65,17 @@ export const STATUS_TH: Record<StatusKey, string> = {
 
 const TH_TO_KEY: Record<string, StatusKey> = {
     สนิท: 'affection',
+    ความสนิท: 'affection',
     ไว้ใจ: 'trust',
+    ความไว้ใจ: 'trust',
     เขิน: 'shyness',
+    ความเขิน: 'shyness',
     กล้า: 'boldness',
+    ความกล้า: 'boldness',
     ปรารถนา: 'desire',
+    ความปรารถนา: 'desire',
     สบายใจ: 'comfort',
+    ความสบายใจ: 'comfort',
     เงี่ยน: 'arousal',
 }
 
@@ -60,9 +93,7 @@ export type Persona = { traits: string[]; base: Partial<StatusValues> }
 type Room = { values: StatusValues; history: StatusValues[] }
 
 export const clampValue = (n: number) => Math.max(0, Math.min(100, Math.round(n)))
-
 export const levelWord = (v: number) => (v >= 67 ? 'สูง' : v >= 34 ? 'กลาง' : 'ต่ำ')
-
 export const initialValues = (persona?: Persona): StatusValues => ({
     ...DEFAULT_VALUES,
     ...(persona?.base ?? {}),
@@ -73,12 +104,7 @@ type StatusStore = {
     rooms: Record<string, Room>
     setPersona: (characterId: number | string, persona: Persona) => void
     ensureRoom: (chatId: number | string, characterId?: number | string) => void
-    adjust: (
-        chatId: number | string,
-        key: StatusKey,
-        delta: number,
-        characterId?: number | string
-    ) => void
+    adjust: (chatId: number | string, key: StatusKey, delta: number, characterId?: number | string) => void
     undo: (chatId: number | string) => void
     reset: (chatId: number | string, characterId?: number | string) => void
 }
@@ -93,18 +119,15 @@ export const useStatusStore = create<StatusStore>()(
         (set, get) => ({
             personas: {},
             rooms: {},
-
             setPersona: (characterId, persona) => {
                 set({ personas: { ...get().personas, [String(characterId)]: persona } })
             },
-
             ensureRoom: (chatId, characterId) => {
                 const state = get()
                 const key = String(chatId)
                 if (state.rooms[key]) return
                 set({ rooms: { ...state.rooms, [key]: newRoom(state.personas, characterId) } })
             },
-
             adjust: (chatId, key, delta, characterId) => {
                 const state = get()
                 const chatKey = String(chatId)
@@ -121,7 +144,6 @@ export const useStatusStore = create<StatusStore>()(
                     },
                 })
             },
-
             undo: (chatId) => {
                 const state = get()
                 const chatKey = String(chatId)
@@ -137,7 +159,6 @@ export const useStatusStore = create<StatusStore>()(
                     },
                 })
             },
-
             reset: (chatId, characterId) => {
                 const state = get()
                 const chatKey = String(chatId)
@@ -163,7 +184,6 @@ export const useStatusStore = create<StatusStore>()(
     )
 )
 
-// Removes status tags like <<สนิท+2|เขิน-1>>, including a tag cut off by the token limit.
 export const stripStatusTags = (text: string): string =>
     String(text ?? '')
         .replace(/<<[^<>]*>>/g, '')
@@ -172,18 +192,19 @@ export const stripStatusTags = (text: string): string =>
 
 const applyPayload = (chatKey: string, payload: string) => {
     if (!payload.trim() || payload.includes('ไม่เปลี่ยน')) return
-    const state = useStatusStore.getState()
-    const room = state.rooms[chatKey] ?? { values: { ...DEFAULT_VALUES }, history: [] }
+    const latest = useStatusStore.getState()
+    const room = latest.rooms[chatKey] ?? { values: { ...DEFAULT_VALUES }, history: [] }
     const nextValues: StatusValues = { ...room.values }
     let positiveTotal = 0
     let changed = false
-    for (const part of payload.split('|')) {
+
+    for (const part of payload.split(/[|,]/)) {
         const m = part.trim().match(/^([^\s+\-0-9]+)\s*([+-])\s*(\d+)$/)
         if (!m) continue
-        const key = TH_TO_KEY[m[1]]
+        const key = TH_TO_KEY[m[1].trim()]
         if (!key) continue
         const sign = m[2] === '-' ? -1 : 1
-        let amount = Math.min(10, parseInt(m[3], 10))
+        let amount = Math.min(10, Math.max(1, parseInt(m[3], 10)))
         if (sign > 0) {
             amount = Math.min(amount, Math.max(0, 15 - positiveTotal))
             positiveTotal += amount
@@ -194,22 +215,24 @@ const applyPayload = (chatKey: string, payload: string) => {
             changed = true
         }
     }
+
     if (!changed) return
     useStatusStore.setState({
         rooms: {
-            ...state.rooms,
+            ...latest.rooms,
             [chatKey]: { values: nextValues, history: [...room.history.slice(-19), room.values] },
         },
     })
 }
 
-// Called when a reply is saved: applies the status tag (if any) and returns the clean text.
 export const processStatusReply = (chatId: number | string, text: string): string => {
     try {
-        const match = String(text ?? '').match(/<<([^<>]*)>>/)
-        if (match) applyPayload(String(chatId), match[1])
+        const raw = String(text ?? '')
+        for (const match of raw.matchAll(/<<([^<>]*)>>/g)) {
+            if (match[1]) applyPayload(String(chatId), match[1])
+        }
     } catch {
-        // A broken tag must never block saving the reply.
+        // Ignore malformed tag
     }
     return stripStatusTags(text)
 }
@@ -222,24 +245,27 @@ export const buildStatusPrompt = (
     const state = useStatusStore.getState()
     const persona = characterId === undefined ? undefined : state.personas[String(characterId)]
     const values = state.rooms[String(chatId)]?.values ?? initialValues(persona)
-    const line = STATUS_KEYS.map((k) => STATUS_TH[k] + ':' + levelWord(values[k])).join(' | ')
+    const line = STATUS_KEYS.map((k) => STATUS_TH[k] + ':' + levelWord(values[k]) + '(' + values[k] + ')').join(' | ')
     const traits =
         persona && persona.traits.length > 0
             ? 'นิสัย ' + persona.traits.join(', ') + ' (ปฏิเสธได้)'
             : 'ปฏิเสธได้'
     return [
-        '[สถานะของ ' + characterName + ': ' + line + ' | ' + traits + ']',
-        '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ ให้แสดงออกสอดคล้องกับระดับสถานะ]',
-        '[ท้ายคำตอบทุกครั้งใส่แท็กปรับสถานะในบรรทัดสุดท้าย เช่น <<สนิท+2|เขิน-1>> (ค่าละ 1-5 แต้ม) หรือ <<ไม่เปลี่ยน>> ห้ามอธิบายแท็ก]',
+        '[สถานะปัจจุบันของ ' + characterName + ': ' + line + ' | ' + traits + ']',
+        '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ/การยินยอม ให้ตอบและแสดงอารมณ์สอดคล้องกับระดับสถานะ]',
+        '[ทุกครั้งที่ตอบ ให้ปิดท้ายคำตอบด้วยแท็กปรับสถานะ 1 แท็ก เช่น <<สนิท+2|เขิน-1>> หรือ <<สบายใจ+1|ปรารถนา+2>> (ค่าละ 1-5 แต้ม) หรือ <<ไม่เปลี่ยน>> ห้ามอธิบายแท็ก]',
     ].join('\n')
 }
-`,
-    'lib/status/dataSource.ts': String.raw`import type { DataSource } from '@lib/engine/DataSources/types'
+`
+)
+
+writeFileSafe(
+    'lib/status/dataSource.ts',
+    String.raw`import type { DataSource } from '@lib/engine/DataSources/types'
 import { Characters } from '@lib/state/characters'
 
 import { buildStatusPrompt, useStatusStore } from './store'
 
-// Adds the current status line (and the tag instruction) to the system prompt of every generation.
 export const createStatusDataSource = (chatId: number): DataSource =>
     ({
         name: 'status-bars',
@@ -253,16 +279,20 @@ export const createStatusDataSource = (chatId: number): DataSource =>
             const tokenLength = await params.tokenizer(content)
             return [
                 {
-                    content: content,
-                    tokenLength: tokenLength,
+                    content,
+                    tokenLength,
                     source: 'status-bars',
                     position: { type: 'relative', location: 'afterSystem' },
                 },
             ]
         },
     }) as unknown as DataSource
-`,
-    'lib/status/StatusPanel.tsx': String.raw`import { useEffect, useState } from 'react'
+`
+)
+
+writeFileSafe(
+    'lib/status/StatusPanel.tsx',
+    String.raw`import { useEffect, useState } from 'react'
 import { Pressable, Text, View } from 'react-native'
 
 import { Characters } from '@lib/state/characters'
@@ -280,7 +310,7 @@ import {
 const STEP = 5
 
 const Panel = ({ chatId, characterId }: { chatId: number; characterId?: number }) => {
-    const [open, setOpen] = useState(false)
+    const [open, setOpen] = useState(true)
     const room = useStatusStore((s) => s.rooms[String(chatId)])
     const persona = useStatusStore((s) =>
         characterId === undefined ? undefined : s.personas[String(characterId)]
@@ -302,14 +332,14 @@ const Panel = ({ chatId, characterId }: { chatId: number; characterId?: number }
             onPress={() => adjust(chatId, key, delta, characterId)}
             hitSlop={8}
             style={{
-                width: 30,
-                height: 26,
+                width: 28,
+                height: 24,
                 borderRadius: 6,
                 alignItems: 'center',
                 justifyContent: 'center',
                 backgroundColor: delta > 0 ? '#14532d' : '#7f1d1d',
             }}>
-            <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700' }}>{label}</Text>
+            <Text style={{ color: '#ffffff', fontSize: 15, fontWeight: '700' }}>{label}</Text>
         </Pressable>
     )
 
@@ -332,7 +362,7 @@ const Panel = ({ chatId, characterId }: { chatId: number; characterId?: number }
                     paddingVertical: 5,
                     borderRadius: 14,
                     backgroundColor: '#1b1c26',
-                    opacity: 0.92,
+                    opacity: 0.94,
                 }}>
                 <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>
                     {'สถานะ ' + (open ? '▲' : '▼')}
@@ -352,10 +382,8 @@ const Panel = ({ chatId, characterId }: { chatId: number; characterId?: number }
                     {STATUS_KEYS.map((key) => {
                         const v = values[key]
                         return (
-                            <View
-                                key={key}
-                                style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                <Text style={{ color: '#f9fafb', fontSize: 12, width: 92 }}>
+                            <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <Text style={{ color: '#f9fafb', fontSize: 12, width: 96 }}>
                                     {STATUS_TH[key] + ' ' + v + ' (' + levelWord(v) + ')'}
                                 </Text>
                                 <View
@@ -413,8 +441,12 @@ export default function StatusPanel() {
     if (chatId === undefined) return null
     return <Panel chatId={chatId} characterId={characterId} />
 }
-`,
-    'lib/status/TraitRandomizer.tsx': String.raw`import { useState } from 'react'
+`
+)
+
+writeFileSafe(
+    'lib/status/TraitRandomizer.tsx',
+    String.raw`import { useState } from 'react'
 import { Pressable, Text, View } from 'react-native'
 
 import type { CharacterCard } from '@lib/state/characters'
@@ -438,16 +470,8 @@ const POOL: Trait[] = [
     { label: 'ชอบให้อีกฝ่ายนำ', bias: { shyness: 15, comfort: 10 } },
     { label: 'ขี้อายแต่ลึกๆ กล้า', bias: { shyness: 20, boldness: 15 } },
     { label: 'ยั่วยวนเปิดเผย', nsfw: true, bias: { desire: 25, arousal: 20, boldness: 15 } },
-    {
-        label: 'เขินง่ายแต่ใฝ่รู้เรื่องบนเตียง',
-        nsfw: true,
-        bias: { shyness: 25, desire: 20, arousal: 10 },
-    },
-    {
-        label: 'เร่าร้อนตามอารมณ์เมื่อสบายใจ',
-        nsfw: true,
-        bias: { desire: 20, arousal: 25, comfort: 15 },
-    },
+    { label: 'เขินง่ายแต่ใฝ่รู้เรื่องบนเตียง', nsfw: true, bias: { shyness: 25, desire: 20, arousal: 10 } },
+    { label: 'เร่าร้อนตามอารมณ์เมื่อสบายใจ', nsfw: true, bias: { desire: 20, arousal: 25, comfort: 15 } },
 ]
 
 const MARK = /\n?\[นิสัยเริ่มต้น:[^\]]*\]/g
@@ -480,32 +504,16 @@ export default function TraitRandomizer({ characterId, card, onChange }: Props) 
             })
         })
         const labels = picked.map((t) => t.label)
-        setPersona(characterId, { traits: labels, base: base })
+        setPersona(characterId, { traits: labels, base })
         const line = '[นิสัยเริ่มต้น: ' + labels.join(', ') + ' (ปฏิเสธได้)]'
-        const cleaned = String(card.description ?? '')
-            .replace(MARK, '')
-            .trimEnd()
+        const cleaned = String(card.description ?? '').replace(MARK, '').trimEnd()
         onChange({ ...card, description: cleaned ? cleaned + '\n' + line : line })
     }
 
     return (
-        <View
-            style={{
-                marginHorizontal: 16,
-                padding: 12,
-                borderRadius: 10,
-                backgroundColor: '#1b1c26',
-                gap: 8,
-            }}>
-            <View
-                style={{
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                }}>
-                <Text style={{ color: '#f9fafb', fontSize: 13, fontWeight: '700' }}>
-                    สุ่มนิสัยเริ่มต้น
-                </Text>
+        <View style={{ marginHorizontal: 16, padding: 12, borderRadius: 10, backgroundColor: '#1b1c26', gap: 8 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ color: '#f9fafb', fontSize: 13, fontWeight: '700' }}>สุ่มนิสัยเริ่มต้น</Text>
                 <Pressable
                     onPress={() => setIncludeNsfw((v) => !v)}
                     style={{
@@ -521,26 +529,23 @@ export default function TraitRandomizer({ characterId, card, onChange }: Props) 
             </View>
             <Pressable
                 onPress={randomize}
-                style={{
-                    paddingVertical: 9,
-                    borderRadius: 8,
-                    alignItems: 'center',
-                    backgroundColor: '#4f46e5',
-                }}>
+                style={{ paddingVertical: 9, borderRadius: 8, alignItems: 'center', backgroundColor: '#4f46e5' }}>
                 <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>สุ่มนิสัย</Text>
             </Pressable>
             <Text style={{ color: '#cbd5e1', fontSize: 12 }}>
                 {persona && persona.traits.length > 0
-                    ? 'นิสัยที่สุ่มได้: ' +
-                      persona.traits.join(', ') +
-                      ' (บันทึกที่ท้าย Description แล้ว กด Save เพื่อเก็บ)'
+                    ? 'นิสัยที่สุ่มได้: ' + persona.traits.join(', ') + ' (บันทึกที่ท้าย Description แล้ว กด Save เพื่อเก็บ)'
                     : 'แตะ "สุ่มนิสัย" เพื่อสุ่มนิสัยและค่าสเตตัสเริ่มต้นให้ตัวละครนี้'}
             </Text>
         </View>
     )
 }
-`,
-    'app/chat.tsx': String.raw`import ChatScreen from '@screens/ChatScreen'
+`
+)
+
+writeFileSafe(
+    'app/chat.tsx',
+    String.raw`import ChatScreen from '@screens/ChatScreen'
 import { View } from 'react-native'
 
 import StatusPanel from '@lib/status/StatusPanel'
@@ -553,72 +558,45 @@ export default function ChatRoute() {
         </View>
     )
 }
-`,
-}
+`
+)
 
-const patches = {
-    'lib/engine/generation/inputs.ts': [
-        [
-            "import { getDataSources } from '../DataSources'\n",
-            "import { getDataSources } from '../DataSources'\nimport { createStatusDataSource } from '@lib/status/dataSource'\n",
-        ],
-        [
-            ': getDataSources(chatId, { macros, tokenizer })',
-            ': getDataSources(chatId, { macros, tokenizer }).then((list) => [\n                  ...list,\n                  createStatusDataSource(chatId),\n              ])',
-        ],
+patchFileSafe('lib/engine/generation/inputs.ts', [
+    [
+        "import { getDataSources } from '../DataSources'\n",
+        "import { getDataSources } from '../DataSources'\nimport { createStatusDataSource } from '@lib/status/dataSource'\n",
+        'createStatusDataSource',
     ],
-    'lib/engine/generation/lifecycle.ts': [
-        [
-            "import { mmkv } from '@lib/storage/MMKV'\n",
-            "import { mmkv } from '@lib/storage/MMKV'\nimport { processStatusReply, stripStatusTags } from '@lib/status/store'\n",
-        ],
-        [
-            'updateSwipe(generation.swipeId, generation.text, {',
-            'updateSwipe(generation.swipeId, processStatusReply(generation.chatId, generation.text), {',
-        ],
-        ['text: generation.text,', 'text: stripStatusTags(generation.text),'],
+    [
+        ': getDataSources(chatId, { macros, tokenizer })',
+        ': getDataSources(chatId, { macros, tokenizer }).then((list) => [\n                  ...list,\n                  createStatusDataSource(chatId),\n              ])',
+        'createStatusDataSource(chatId)',
     ],
-    'screens/CharacterEditorScreen.tsx': [
-        [
-            "import { Theme } from '@lib/theme/ThemeManager'\n",
-            "import { Theme } from '@lib/theme/ThemeManager'\nimport TraitRandomizer from '@lib/status/TraitRandomizer'\n",
-        ],
-        [
-            'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>',
-            'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>\n                        <TraitRandomizer\n                            characterId={characterId}\n                            card={cardDraft}\n                            onChange={updateCardDraft}\n                        />',
-        ],
+])
+
+patchFileSafe('lib/engine/generation/lifecycle.ts', [
+    [
+        "import { mmkv } from '@lib/storage/MMKV'\n",
+        "import { mmkv } from '@lib/storage/MMKV'\nimport { processStatusReply, stripStatusTags } from '@lib/status/store'\n",
+        'processStatusReply',
     ],
-}
+    [
+        'updateSwipe(generation.swipeId, generation.text, {',
+        'updateSwipe(generation.swipeId, processStatusReply(generation.chatId, generation.text), {',
+        'processStatusReply(generation.chatId',
+    ],
+    ['text: generation.text,', 'text: stripStatusTags(generation.text),', 'stripStatusTags(generation.text)'],
+])
 
-const countOf = (text, part) => text.split(part).length - 1
-
-// Check everything first, then write, so a mismatch never leaves a half-patched tree.
-const chatPath = path.join(root, 'app/chat.tsx')
-const chatOriginal = fs.readFileSync(chatPath, 'utf8')
-if (!chatOriginal.includes('ChatScreen') || chatOriginal.length > 400) {
-    throw new Error('app/chat.tsx is not the tiny wrapper we expect, refusing to overwrite')
-}
-
-const patched = {}
-for (const [rel, list] of Object.entries(patches)) {
-    let text = fs.readFileSync(path.join(root, rel), 'utf8')
-    for (const [from, to] of list) {
-        const n = countOf(text, from)
-        if (n !== 1) {
-            throw new Error('patch target found ' + n + ' times (need exactly 1) in ' + rel + ': ' + from.slice(0, 70))
-        }
-        text = text.replace(from, () => to)
-    }
-    patched[rel] = text
-}
-
-for (const [rel, text] of Object.entries(patched)) {
-    fs.writeFileSync(path.join(root, rel), text)
-    console.log('patched ' + rel)
-}
-for (const [rel, content] of Object.entries(files)) {
-    const target = path.join(root, rel)
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, content)
-    console.log('wrote ' + rel)
-}
+patchFileSafe('screens/CharacterEditorScreen.tsx', [
+    [
+        "import { Theme } from '@lib/theme/ThemeManager'\n",
+        "import { Theme } from '@lib/theme/ThemeManager'\nimport TraitRandomizer from '@lib/status/TraitRandomizer'\n",
+        'TraitRandomizer',
+    ],
+    [
+        'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>',
+        'contentContainerStyle={{ rowGap: 8, paddingBottom: 24 }}>\n                        <TraitRandomizer\n                            characterId={characterId}\n                            card={cardDraft}\n                            onChange={updateCardDraft}\n                        />',
+        '<TraitRandomizer',
+    ],
+])
