@@ -120,58 +120,67 @@ export const useStatusStore = create<StatusStore>()(
             personas: {},
             rooms: {},
             setPersona: (characterId, persona) => {
-                set({ personas: { ...get().personas, [String(characterId)]: persona } })
+                set((state) => ({
+                    personas: { ...state.personas, [String(characterId)]: persona },
+                }))
             },
             ensureRoom: (chatId, characterId) => {
                 const state = get()
                 const key = String(chatId)
                 if (state.rooms[key]) return
-                set({ rooms: { ...state.rooms, [key]: newRoom(state.personas, characterId) } })
+                set((prev) => ({
+                    rooms: prev.rooms[key]
+                        ? prev.rooms
+                        : { ...prev.rooms, [key]: newRoom(prev.personas, characterId) },
+                }))
             },
             adjust: (chatId, key, delta, characterId) => {
-                const state = get()
                 const chatKey = String(chatId)
-                const room = state.rooms[chatKey] ?? newRoom(state.personas, characterId)
-                const next = clampValue(room.values[key] + delta)
-                if (next === room.values[key]) return
-                set({
-                    rooms: {
-                        ...state.rooms,
-                        [chatKey]: {
-                            values: { ...room.values, [key]: next },
-                            history: [...room.history.slice(-19), room.values],
+                set((state) => {
+                    const room = state.rooms[chatKey] ?? newRoom(state.personas, characterId)
+                    const next = clampValue(room.values[key] + delta)
+                    if (next === room.values[key]) return state
+                    return {
+                        rooms: {
+                            ...state.rooms,
+                            [chatKey]: {
+                                values: { ...room.values, [key]: next },
+                                history: [...room.history.slice(-19), room.values],
+                            },
                         },
-                    },
+                    }
                 })
             },
             undo: (chatId) => {
-                const state = get()
                 const chatKey = String(chatId)
-                const room = state.rooms[chatKey]
-                if (!room || room.history.length === 0) return
-                set({
-                    rooms: {
-                        ...state.rooms,
-                        [chatKey]: {
-                            values: room.history[room.history.length - 1],
-                            history: room.history.slice(0, -1),
+                set((state) => {
+                    const room = state.rooms[chatKey]
+                    if (!room || room.history.length === 0) return state
+                    return {
+                        rooms: {
+                            ...state.rooms,
+                            [chatKey]: {
+                                values: room.history[room.history.length - 1],
+                                history: room.history.slice(0, -1),
+                            },
                         },
-                    },
+                    }
                 })
             },
             reset: (chatId, characterId) => {
-                const state = get()
                 const chatKey = String(chatId)
-                const room = state.rooms[chatKey]
-                const fresh = newRoom(state.personas, characterId)
-                set({
-                    rooms: {
-                        ...state.rooms,
-                        [chatKey]: {
-                            values: fresh.values,
-                            history: room ? [...room.history.slice(-19), room.values] : [],
+                set((state) => {
+                    const room = state.rooms[chatKey]
+                    const fresh = newRoom(state.personas, characterId)
+                    return {
+                        rooms: {
+                            ...state.rooms,
+                            [chatKey]: {
+                                values: fresh.values,
+                                history: room ? [...room.history.slice(-19), room.values] : [],
+                            },
                         },
-                    },
+                    }
                 })
             },
         }),
@@ -191,37 +200,56 @@ export const stripStatusTags = (text: string): string =>
         .trimEnd()
 
 const applyPayload = (chatKey: string, payload: string) => {
-    if (!payload.trim() || payload.includes('ไม่เปลี่ยน')) return
-    const latest = useStatusStore.getState()
-    const room = latest.rooms[chatKey] ?? { values: { ...DEFAULT_VALUES }, history: [] }
-    const nextValues: StatusValues = { ...room.values }
-    let positiveTotal = 0
-    let changed = false
+    const trimmedPayload = payload.trim()
+    if (!trimmedPayload || trimmedPayload.includes('ไม่เปลี่ยน')) return
 
-    for (const part of payload.split(/[|,]/)) {
-        const m = part.trim().match(/^([^\s+\-0-9]+)\s*([+-])\s*(\d+)$/)
-        if (!m) continue
-        const key = TH_TO_KEY[m[1].trim()]
-        if (!key) continue
-        const sign = m[2] === '-' ? -1 : 1
-        let amount = Math.min(10, Math.max(1, parseInt(m[3], 10)))
-        if (sign > 0) {
-            amount = Math.min(amount, Math.max(0, 15 - positiveTotal))
-            positiveTotal += amount
-        }
-        const updated = clampValue(nextValues[key] + sign * amount)
-        if (updated !== nextValues[key]) {
-            nextValues[key] = updated
-            changed = true
-        }
-    }
+    useStatusStore.setState((state) => {
+        const room = state.rooms[chatKey] ?? { values: { ...DEFAULT_VALUES }, history: [] }
+        const nextValues: StatusValues = { ...room.values }
+        let positiveTotal = 0
+        let changed = false
 
-    if (!changed) return
-    useStatusStore.setState({
-        rooms: {
-            ...latest.rooms,
-            [chatKey]: { values: nextValues, history: [...room.history.slice(-19), room.values] },
-        },
+        for (const part of trimmedPayload.split(/[|,]/)) {
+            const m = part.trim().match(/^([^\s+\-0-9]+)\s*([+-])\s*(\d+(?:\.\d+)?)$/)
+            if (!m) continue
+            const key = TH_TO_KEY[m[1].trim()]
+            if (!key) continue
+            const sign = m[2] === '-' ? -1 : 1
+            const rawNum = Math.round(parseFloat(m[3]))
+            if (Number.isNaN(rawNum) || rawNum <= 0) continue
+
+            let amount = Math.min(10, Math.max(1, rawNum))
+            if (sign > 0) {
+                amount = Math.min(amount, Math.max(1, 15 - positiveTotal))
+                positiveTotal += amount
+            }
+
+            let updated = clampValue(nextValues[key] + sign * amount)
+            // หากค่าเดิมอยู่ที่ขอบ 0 หรือ 100 ให้ขยับกลับได้เมื่อมีการเปลี่ยนทิศทางชัดเจน
+            if (updated === nextValues[key]) {
+                if (sign > 0 && nextValues[key] >= 95) {
+                    updated = clampValue(nextValues[key] - 2)
+                } else if (sign < 0 && nextValues[key] <= 5) {
+                    updated = clampValue(nextValues[key] + 2)
+                }
+            }
+
+            if (updated !== nextValues[key]) {
+                nextValues[key] = updated
+                changed = true
+            }
+        }
+
+        if (!changed) return state
+        return {
+            rooms: {
+                ...state.rooms,
+                [chatKey]: {
+                    values: nextValues,
+                    history: [...room.history.slice(-19), room.values],
+                },
+            },
+        }
     })
 }
 
@@ -252,8 +280,8 @@ export const buildStatusPrompt = (
             : 'ปฏิเสธได้'
     return [
         '[สถานะปัจจุบันของ ' + characterName + ': ' + line + ' | ' + traits + ']',
-        '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ/การยินยอม ให้ตอบและแสดงอารมณ์สอดคล้องกับระดับสถานะ]',
-        '[ทุกครั้งที่ตอบ ให้ปิดท้ายคำตอบด้วยแท็กปรับสถานะ 1 แท็ก เช่น <<สนิท+2|เขิน-1>> หรือ <<สบายใจ+1|ปรารถนา+2>> (ค่าละ 1-5 แต้ม) หรือ <<ไม่เปลี่ยน>> ห้ามอธิบายแท็ก]',
+        '[ปรารถนา=ใจชอบ, เงี่ยน=อารมณ์ทางกาย, สบายใจ=ตัวคุมจังหวะ/การยินยอม ให้ตอบและแสดงอารมณ์สอดคล้องกับระดับสถานะและข้อความล่าสุดของผู้ใช้]',
+        '[ทุกเทิร์นที่ตอบ ให้ปิดท้ายด้วยแท็กปรับสถานะตามผลของบทสนทนาเทิร์นนี้ เช่น <<สนิท+2|เขิน+1>> หรือ <<สบายใจ-1|กล้า+2>> (ค่าละ 1-5 แต้ม) ห้ามก๊อปแท็กเดิมซ้ำถ้าอารมณ์เปลี่ยน และห้ามอธิบายแท็ก]',
     ].join('\n')
 }
 `
